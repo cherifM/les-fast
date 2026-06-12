@@ -45,9 +45,15 @@ A real-time, browser-based Large Eddy Simulation (LES) of an offshore wind farm 
 | Tool | Description |
 |------|-------------|
 | **Convergence charts** | Power P(t), thrust T(t), disc velocity u/U₀ per turbine; CSV export |
-| **AEP Calculator** | Annual Energy Production from Rayleigh (k=2) wind distribution; capacity factor; CO₂ offset |
+| **AEP Calculator** | Annual Energy Production from Rayleigh (k=2) or ERA5 speed histogram; capacity factor; CO₂ offset; toggle between distributions |
 | **Wake Comparison Panel** | Side-by-side: Gaussian (Bastankhah & Porté-Agel) vs Jensen (Top-Hat) analytical models vs LBM simulation; configurable wake decay k |
 | **ABL Wind Profile** | Live log-law + power-law + TI(z) vertical profile chart |
+| **Wind Rose** | 16-sector × 4-speed-bin polar frequency histogram from ERA5 data |
+| **ERA5 Metocean Import** | Drag-and-drop CSV; auto-detects u100/v100, u10/v10, or wspd/wdir columns; computes site stats (mean speed, direction, dominant sector); applies settings to simulation |
+| **Turbine Layout Editor** | Canvas drag-drop editor: add/move/delete turbines over the full domain; apply layout restarts the solver with new positions |
+| **Multi-Direction LBM Sweep** | Runs solver for N directions (4–16), records steady-state farm power; polar power chart; direction-weighted AEP when ERA5 data is loaded |
+| **Report Exporter** | HTML report with canvas snapshot, physics parameters, turbine performance table, embedded CSV |
+| **Auto-yaw Optimization** | Gradient-ascent yaw control: perturbs global yaw offset, keeps change if farm power improves >1% |
 | **Report Exporter** | Full HTML report with canvas snapshot, physics parameters, turbine performance table, embedded CSV |
 | **Auto-yaw Optimization** | Gradient-ascent yaw control: perturbs global yaw offset, keeps change if farm power improves >1% |
 
@@ -76,7 +82,7 @@ npm run dev
 ```
 src/
 ├── app/
-│   └── OffshoreWindFarmLab.tsx     Main React component; RAF loop; sim orchestration
+│   └── OffshoreWindFarmLab.tsx     Main React component; RAF loop; sweep state machine; sim orchestration
 ├── solver/
 │   ├── lbmD3Q27.wgsl               D3Q27 TRT collision + ALM + Coriolis + log-law ABL
 │   ├── lbmD3Q27.ts                 TypeScript wrapper; ring-ping-pong buffers
@@ -93,11 +99,35 @@ src/
 └── components/
     ├── LbmConfig.tsx               Collapsible config: solver, domain, physics, ABL sliders
     ├── MetricsChart.tsx            3-panel canvas charts (P/T/u) + CSV export
-    ├── AepPanel.tsx                AEP calculator (Rayleigh distribution)
+    ├── AepPanel.tsx                AEP calculator (Rayleigh or ERA5 histogram)
     ├── WakeComparisonPanel.tsx     Jensen vs Gaussian vs LBM comparison
     ├── AblProfile.tsx              Vertical ABL wind profile visualiser
-    └── ReportExporter.tsx          HTML report generator with canvas snapshot
+    ├── ReportExporter.tsx          HTML report generator with canvas snapshot
+    ├── WindRose.tsx                16-sector × 4-bin polar frequency chart
+    ├── Era5Importer.tsx            ERA5 CSV parser + wind rose + metocean stats
+    ├── TurbineLayoutEditor.tsx     Canvas drag-drop turbine layout editor
+    └── DirectionSweep.tsx          Multi-direction LBM sweep + polar power chart
 ```
+
+---
+
+## ERA5 Data Format
+
+The ERA5 importer accepts CSV files from the [Copernicus Climate Data Store](https://cds.climate.copernicus.eu/). Download **ERA5 hourly data on pressure levels or single levels** for `100m u-component of wind` and `100m v-component of wind`.
+
+Supported column formats (auto-detected, comma or semicolon delimited):
+
+| Priority | Columns | Level |
+|----------|---------|-------|
+| 1st | `u100`, `v100` | 100 m (hub height) |
+| 2nd | `u10`, `v10` | 10 m (fallback) |
+| 3rd | `wspd`, `wdir` | Pre-computed |
+
+Example CSV header: `time,latitude,longitude,u100,v100`
+
+Wind direction is computed as **meteorological FROM direction**: `atan2(-u, -v)` — matching the simulation's `windDirectionDeg` convention (270° = westerly inflow).
+
+After loading, click **↗ Apply mean wind to simulation** to set the speed and direction sliders from the ERA5 site mean.
 
 ---
 

@@ -14,6 +14,9 @@ import WakeComparisonPanel from '../components/WakeComparisonPanel';
 import AblProfile          from '../components/AblProfile';
 import ReportExporter      from '../components/ReportExporter';
 import Era5Importer        from '../components/Era5Importer';
+import TurbineLayoutEditor from '../components/TurbineLayoutEditor';
+import DirectionSweep, { type SweepResult } from '../components/DirectionSweep';
+import type { WindRecord } from '../components/WindRose';
 
 // ── Turbine layout — scaled from domain size ────────────────────────────────
 function makeTurbines(nx: number, ny: number, nz: number): Turbine[] {
@@ -119,6 +122,24 @@ export default function OffshoreWindFarmLab() {
   const prevFarmPwr = useRef(0);
   const yawSweepDir = useRef(1);
 
+  // ERA5 / metocean data
+  const [windRecords, setWindRecords] = useState<WindRecord[]>([]);
+
+  // Direction sweep state
+  type SweepState = {
+    active: boolean; dirs: number[]; currentIdx: number;
+    totalSteps: number; stepsDone: number;
+    powerAccum: number; powerCount: number;
+    results: SweepResult[];
+  };
+  const sweepRef       = useRef<SweepState | null>(null);
+  const lastMetricsRef = useRef<TurbineMetrics[]>([]);
+  const [sweepResults,   setSweepResults]   = useState<SweepResult[] | null>(null);
+  const [sweepProgress,  setSweepProgress]  = useState(0);
+
+  // Custom turbine layout (null = use default makeTurbines)
+  const customTurbinesRef = useRef<Turbine[] | null>(null);
+
   // Metrics state
   const [metricsHistory, setMetricsHistory]  = useState<MetricsSample[]>([]);
   const [turbineLabels,  setTurbineLabels]   = useState<{label:string}[]>([]);
@@ -142,7 +163,7 @@ export default function OffshoreWindFarmLab() {
   ) => {
     const preset  = DOMAIN_PRESETS[dIdx];
     const { nx, ny, nz } = preset;
-    const turbines = makeTurbines(nx, ny, nz);
+    const turbines = customTurbinesRef.current ?? makeTurbines(nx, ny, nz);
     const spBase: SolverParams = {
       nx, ny, nz, dx: 1, dt: 1,
       windSpeed:           windSpdRef.current  * PHYS_TO_LAT,
@@ -277,11 +298,17 @@ export default function OffshoreWindFarmLab() {
             const snap = frameRef.current;
             met.read().then(res => {
               if (!res) return;
+              lastMetricsRef.current = res;
               setMetricsHistory(h => {
                 const next = [...h, { step: snap, metrics: res }];
                 return next.length > HIST_MAX ? next.slice(next.length - HIST_MAX) : next;
               });
-
+              // Accumulate power for direction sweep
+              const sw = sweepRef.current;
+              if (sw?.active) {
+                sw.powerAccum += res.reduce((s, m) => s + m.power, 0);
+                sw.powerCount++;
+              }
               // ── Simple gradient-ascent yaw optimization ──────────
               if (yawOptRef.current && res.length > 0) {
                 const farmPwr = res.reduce((s, m) => s + m.power, 0);
@@ -303,6 +330,30 @@ export default function OffshoreWindFarmLab() {
                 }
               }
             });
+          }
+
+          // ── Direction sweep state machine ─────────────────────────────────
+          const sw = sweepRef.current;
+          if (sw?.active) {
+            sw.stepsDone += spf;
+            if (sw.stepsDone >= sw.totalSteps) {
+              const avgPower = sw.powerCount > 0 ? sw.powerAccum / sw.powerCount : 0;
+              sw.results.push({ dir: sw.dirs[sw.currentIdx], power: avgPower });
+              sw.currentIdx++;
+              sw.stepsDone  = 0;
+              sw.powerAccum = 0;
+              sw.powerCount = 0;
+              const progress = sw.currentIdx / sw.dirs.length;
+              setSweepProgress(progress);
+              if (sw.currentIdx >= sw.dirs.length) {
+                sw.active = false;
+                setSweepResults([...sw.results]);
+                solver.updateParams({ windDirectionDeg: windDirRef.current });
+                sweepRef.current = null;
+              } else {
+                solver.updateParams({ windDirectionDeg: sw.dirs[sw.currentIdx] });
+              }
+            }
           }
 
           // Particle advection every PARTICLE_EVERY render frames
@@ -368,8 +419,36 @@ export default function OffshoreWindFarmLab() {
           const snap2 = frameRef.current;
           met2.read().then(res2 => {
             if (!res2) return;
+            lastMetricsRef.current = res2;
             setMetricsHistory(h => { const n=[...h,{step:snap2,metrics:res2}]; return n.length>500?n.slice(n.length-500):n; });
+            const sw2 = sweepRef.current;
+            if (sw2?.active) {
+              sw2.powerAccum += res2.reduce((s, m) => s + m.power, 0);
+              sw2.powerCount++;
+            }
           });
+        }
+        // ── Direction sweep (loop2) ──────────────────────────────────────────
+        const sw2 = sweepRef.current;
+        if (sw2?.active) {
+          sw2.stepsDone += spf2;
+          if (sw2.stepsDone >= sw2.totalSteps) {
+            const avgPower = sw2.powerCount > 0 ? sw2.powerAccum / sw2.powerCount : 0;
+            sw2.results.push({ dir: sw2.dirs[sw2.currentIdx], power: avgPower });
+            sw2.currentIdx++;
+            sw2.stepsDone  = 0;
+            sw2.powerAccum = 0;
+            sw2.powerCount = 0;
+            setSweepProgress(sw2.currentIdx / sw2.dirs.length);
+            if (sw2.currentIdx >= sw2.dirs.length) {
+              sw2.active = false;
+              setSweepResults([...sw2.results]);
+              solver2.updateParams({ windDirectionDeg: windDirRef.current });
+              sweepRef.current = null;
+            } else {
+              solver2.updateParams({ windDirectionDeg: sw2.dirs[sw2.currentIdx] });
+            }
+          }
         }
         if (psys2) {
           particleFrame.current++;
@@ -386,6 +465,20 @@ export default function OffshoreWindFarmLab() {
 
   const vizModeRef = useRef(vizMode);
   useEffect(() => { vizModeRef.current = vizMode; }, [vizMode]);
+
+  // ── Direction sweep start callback ────────────────────────────────────────
+  const startSweep = useCallback((nDirs: number, stepsPerDir: number) => {
+    if (!solverRef.current) return;
+    const dirs = Array.from({ length: nDirs }, (_, i) => Math.round(i * 360 / nDirs));
+    setSweepResults(null);
+    setSweepProgress(0);
+    sweepRef.current = {
+      active: true, dirs, currentIdx: 0,
+      totalSteps: stepsPerDir, stepsDone: 0,
+      powerAccum: 0, powerCount: 0, results: [],
+    };
+    solverRef.current.updateParams({ windDirectionDeg: dirs[0] });
+  }, []);
 
   // ── Canvas resize observer ─────────────────────────────────────────────────
   useEffect(() => {
@@ -616,7 +709,8 @@ export default function OffshoreWindFarmLab() {
           {/* Tool buttons */}
           <div className="flex flex-wrap gap-1.5">
             {ready && (
-              <AepPanel history={metricsHistory} turbines={turbineLabels} windSpeedMs={windSpeedMs} />
+              <AepPanel history={metricsHistory} turbines={turbineLabels}
+                windSpeedMs={windSpeedMs} windRecords={windRecords} />
             )}
             {ready && turbineGeom.length > 0 && (
               <WakeComparisonPanel
@@ -637,7 +731,27 @@ export default function OffshoreWindFarmLab() {
                 setWindSpeedMs(spd);
                 setWindDir(dir);
               }}
+              onRecords={setWindRecords}
             />
+            {ready && turbineGeom.length > 0 && (
+              <TurbineLayoutEditor
+                nx={preset.nx} ny={preset.ny} nz={preset.nz}
+                initialTurbines={turbineGeom}
+                onApplyLayout={newTurbines => {
+                  customTurbinesRef.current = newTurbines;
+                  handleRestart();
+                }}
+              />
+            )}
+            {ready && (
+              <DirectionSweep
+                onStartSweep={startSweep}
+                sweepResults={sweepResults}
+                sweepProgress={sweepProgress}
+                windRecords={windRecords}
+                windSpeedMs={windSpeedMs}
+              />
+            )}
           </div>
         </div>
       </div>

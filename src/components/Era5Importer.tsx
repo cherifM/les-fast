@@ -4,6 +4,8 @@ import WindRose, { type WindRecord } from './WindRose';
 interface Props {
   /** Called when user clicks "Apply to simulation" */
   onApply?: (windSpeedMs: number, windDirDeg: number) => void;
+  /** Called whenever records are successfully parsed */
+  onRecords?: (records: WindRecord[]) => void;
 }
 
 // ── CSV parser ────────────────────────────────────────────────────────────────
@@ -101,7 +103,7 @@ function calcStats(records: WindRecord[]) {
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export default function Era5Importer({ onApply }: Props) {
+export default function Era5Importer({ onApply, onRecords }: Props) {
   const [open,    setOpen]    = useState(false);
   const [records, setRecords] = useState<WindRecord[]>([]);
   const [level,   setLevel]   = useState('');
@@ -120,6 +122,7 @@ export default function Era5Importer({ onApply }: Props) {
       if (err) { setError(err); return; }
       setRecords(recs);
       setLevel(lv);
+      onRecords?.(recs);
     };
     reader.readAsText(file);
   }, []);

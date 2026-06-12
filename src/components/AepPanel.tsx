@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import type { MetricsSample } from './MetricsChart';
+import type { WindRecord } from './WindRose';
 
 interface Props {
   history:     MetricsSample[];
   turbines:    { label: string }[];
   windSpeedMs: number;   // current physical wind speed (m/s)
+  windRecords?: WindRecord[];  // ERA5 data for histogram-based AEP
 }
 
 // Weibull/Rayleigh PDF: k=2, scale c = Vmean * 2/sqrt(π)
@@ -19,6 +21,17 @@ function rayleighProbs(vmean: number, vBins: number[]): number[] {
   return vBins.map(v => rayleighPDF(v, vmean) * 1.0);  // 1 m/s bins
 }
 
+// Build histogram probabilities from ERA5 records
+function era5Probs(records: WindRecord[], vBins: number[]): number[] {
+  const counts = vBins.map(() => 0);
+  for (const r of records) {
+    const i = Math.min(Math.floor(r.speed), vBins.length - 1);
+    if (i >= 0) counts[i]++;
+  }
+  const total = records.length || 1;
+  return counts.map(c => c / total);
+}
+
 // Turbine power curve: cubic below rated, rated above
 function pcTurbine(v: number, pRated: number, vRated = 12, vIn = 3, vOut = 25): number {
   if (v < vIn || v > vOut) return 0;
@@ -26,11 +39,15 @@ function pcTurbine(v: number, pRated: number, vRated = 12, vIn = 3, vOut = 25): 
   return pRated * Math.pow((v - vIn) / (vRated - vIn), 3);
 }
 
-export default function AepPanel({ history, turbines, windSpeedMs }: Props) {
+export default function AepPanel({ history, turbines, windSpeedMs, windRecords }: Props) {
   const [vmean,      setVmean]      = useState(8.5);   // site mean wind speed
   const [vRated,     setVRated]     = useState(12);    // rated wind speed
   const [nTurbines,  setNTurbines]  = useState(Math.max(turbines.length, 1));
   const [showPanel,  setShowPanel]  = useState(false);
+  const [distMode,   setDistMode]   = useState<'rayleigh' | 'era5'>('rayleigh');
+
+  // Auto-switch to ERA5 when records arrive
+  const hasEra5 = (windRecords?.length ?? 0) > 0;
 
   // Average power from recent metrics history
   const recentPower = useMemo(() => {
@@ -50,10 +67,16 @@ export default function AepPanel({ history, turbines, windSpeedMs }: Props) {
     return recentPower * Math.pow(ratio, 3);
   }, [recentPower, windSpeedMs, vRated]);
 
-  // AEP calculation: integrate power curve over Rayleigh distribution
-  const { aepFarm, cfFarm, speedBins, probBins, powerBins } = useMemo(() => {
+  // AEP calculation: integrate power curve over chosen wind distribution
+  const { aepFarm, cfFarm } = useMemo(() => {
     const vBins = Array.from({ length: 26 }, (_, i) => i);   // 0–25 m/s
-    const probs = rayleighProbs(vmean, vBins);
+
+    let probs: number[];
+    if (distMode === 'era5' && hasEra5 && windRecords) {
+      probs = era5Probs(windRecords, vBins);
+    } else {
+      probs = rayleighProbs(vmean, vBins);
+    }
     const totalProb = probs.reduce((s, p) => s + p, 0);
     const normProbs = probs.map(p => p / Math.max(totalProb, 0.001));
 
@@ -63,8 +86,8 @@ export default function AepPanel({ history, turbines, windSpeedMs }: Props) {
     const aepFarm = 8760 * vBins.reduce((s, v, i) => s + normProbs[i] * powerB[i], 0);
     const cfFarm  = aepFarm / Math.max(8760 * farmPRated, 1);
 
-    return { aepFarm, cfFarm, speedBins: vBins, probBins: normProbs, powerBins: powerB };
-  }, [vmean, vRated, pRatedEst, nTurbines]);
+    return { aepFarm, cfFarm };
+  }, [vmean, vRated, pRatedEst, nTurbines, distMode, windRecords, hasEra5]);
 
   // Per-turbine AEP from sim metrics
   const perTurbineAep = useMemo(() => {
@@ -98,13 +121,37 @@ export default function AepPanel({ history, turbines, windSpeedMs }: Props) {
 
       {/* Site wind resource */}
       <div className="mb-2 border-t border-gray-700 pt-2">
-        <div className="text-gray-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">Site Wind Resource</div>
-        <label className="flex items-center gap-2 mb-1">
-          <span className="text-gray-300 w-28">Mean wind (m/s):</span>
-          <input type="range" min={4} max={14} step={0.5} value={vmean}
-            onChange={e => setVmean(+e.target.value)} className="flex-1 h-1 accent-yellow-400" />
-          <span className="text-yellow-300 font-mono w-8">{vmean}</span>
-        </label>
+        <div className="flex items-center justify-between mb-1">
+          <div className="text-gray-400 font-semibold uppercase tracking-wider text-[10px]">Site Wind Resource</div>
+          {/* Distribution toggle */}
+          <div className="flex gap-0.5">
+            {(['rayleigh', 'era5'] as const).map(mode => (
+              <button key={mode}
+                onClick={() => setDistMode(mode)}
+                disabled={mode === 'era5' && !hasEra5}
+                className={`px-1.5 py-0.5 rounded text-[9px] border transition-colors ${
+                  distMode === mode
+                    ? 'bg-yellow-500/20 border-yellow-500/50 text-yellow-300'
+                    : 'bg-white/5 border-white/10 text-gray-500 hover:text-gray-300'
+                } disabled:opacity-30`}>
+                {mode === 'rayleigh' ? 'Rayleigh' : 'ERA5'}
+              </button>
+            ))}
+          </div>
+        </div>
+        {distMode === 'era5' && hasEra5 && (
+          <p className="text-[10px] text-sky-400 mb-1">
+            Using ERA5 speed histogram ({windRecords!.length.toLocaleString()} records)
+          </p>
+        )}
+        {distMode === 'rayleigh' && (
+          <label className="flex items-center gap-2 mb-1">
+            <span className="text-gray-300 w-28">Mean wind (m/s):</span>
+            <input type="range" min={4} max={14} step={0.5} value={vmean}
+              onChange={e => setVmean(+e.target.value)} className="flex-1 h-1 accent-yellow-400" />
+            <span className="text-yellow-300 font-mono w-8">{vmean}</span>
+          </label>
+        )}
         <label className="flex items-center gap-2 mb-1">
           <span className="text-gray-300 w-28">Rated speed (m/s):</span>
           <input type="range" min={8} max={16} step={1} value={vRated}
@@ -150,7 +197,10 @@ export default function AepPanel({ history, turbines, windSpeedMs }: Props) {
       )}
 
       <div className="mt-2 text-[10px] text-gray-600 border-t border-gray-800 pt-1">
-        Based on Rayleigh wind distribution (k=2) + sim Cp at {windSpeedMs} m/s
+        {distMode === 'era5' && hasEra5
+          ? `ERA5 speed histogram (${windRecords!.length.toLocaleString()} records) + sim Cp at ${windSpeedMs} m/s`
+          : `Rayleigh distribution (k=2) + sim Cp at ${windSpeedMs} m/s`
+        }
       </div>
     </div>
   );
