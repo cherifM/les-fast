@@ -374,30 +374,52 @@ fn oceanCol(hp: vec2<f32>) -> vec3<f32> {
   // Composite wake over scene
   col = col * wakeTr + wakeRGB;
 
-  // ── Particle streaklines (ray-proximity glow) ──────────────
-  let glowR  = 1.2;    // glow radius in lattice cells
-  let glowR2 = glowR * glowR;
+  // ── Particle streaklines — ray-to-segment closest approach (tube rendering) ─
+  // Each consecutive trail segment is treated as a thin tube; Gaussian glow.
+  let tubeR  = 0.9;    // tube radius (lattice cells)
+  let tubeR2 = tubeR * tubeR;
   for (var pi = 0u; pi < N_PAR; pi++) {
     for (var ti2 = 0u; ti2 < TRAIL - 1u; ti2++) {
-      let trailPt = particleBuf[pi * TRAIL + ti2];
-      let wpos    = trailPt.xyz;
-      let spd     = trailPt.w;   // normalised speed [0,1]
-      if (spd < 0.001) { continue; }
+      let p1 = particleBuf[pi * TRAIL + ti2].xyz;
+      let p2 = particleBuf[pi * TRAIL + ti2 + 1u].xyz;
+      let spd = particleBuf[pi * TRAIL + ti2].w;
+      if (spd < 0.0005) { continue; }
 
-      // Ray closest approach distance to this point
-      let tc   = dot(wpos - ro, rd);
-      if (tc < 0.0 || tc > hitDist) { continue; }
-      let cp   = ro + rd * tc - wpos;
-      let d2   = dot(cp, cp);
-      if (d2 > glowR2) { continue; }
+      // Reject if segment entirely behind ray
+      let t1 = dot(p1 - ro, rd);
+      let t2 = dot(p2 - ro, rd);
+      if (max(t1, t2) < 0.0 || min(t1, t2) > hitDist) { continue; }
 
-      let alpha  = exp(-d2 / (0.4 * glowR2));
-      // Age fade: older trail = more transparent
-      let ageFade = f32(TRAIL - 1u - ti2) / f32(TRAIL - 1u);
-      let a  = alpha * ageFade * 0.5;
+      // Closest approach of ray to segment
+      let ab   = p2 - p1;
+      let ao   = ro - p1;
+      let abrd = dot(ab, rd);
+      let abab = dot(ab, ab);
+      let aord = dot(ao, rd);
+      let aoab = dot(ao, ab);
+      let denom = abab - abrd * abrd;
+      var tc = select((aord - aoab * abrd / max(abab, 0.0001)) / max(1.0 - abrd * abrd / max(abab, 0.0001), 0.0001),
+                      0.5,
+                      abs(denom) < 0.0001);
+      let sc = clamp((aoab + tc * abrd) / max(abab, 0.0001), 0.0, 1.0);
+      tc     = aord + abrd * sc - tc;  // recompute ray t for that sc
+      tc     = dot(p1 + sc * ab - ro, rd);  // correct t
 
-      // Colour: low speed = blue, high speed = yellow
-      let pCol = mix(vec3<f32>(0.1, 0.5, 1.0), vec3<f32>(1.0, 0.9, 0.1), clamp(spd * 2.0, 0.0, 1.0));
+      if (tc < 0.01 || tc > hitDist) { continue; }
+      let closest = ro + rd * tc;
+      let onSeg   = p1 + sc * ab;
+      let d2      = dot(closest - onSeg, closest - onSeg);
+      if (d2 > tubeR2) { continue; }
+
+      let alpha    = exp(-d2 / (0.35 * tubeR2));
+      let ageFade  = f32(TRAIL - 1u - ti2) / f32(TRAIL - 1u);
+      let a        = alpha * ageFade * 0.6;
+
+      // Color: tip-vortex helix → vivid; inflow grid → blue-cyan
+      let isHelix = f32(pi) < 32.0;
+      let hCol    = mix(vec3<f32>(0.8,0.2,1.0), vec3<f32>(1.0,0.4,0.1), spd);   // helix: purple→orange
+      let gCol    = mix(vec3<f32>(0.1,0.5,1.0), vec3<f32>(0.2,1.0,0.8), spd);   // grid:  blue→cyan
+      let pCol    = select(gCol, hCol, isHelix);
       col = mix(col, pCol, a);
     }
   }

@@ -9,7 +9,10 @@ import { Renderer3D }      from '../render/renderer3D';
 import { ParticleSystem }  from '../render/ParticleSystem';
 import LbmConfig, { DOMAIN_PRESETS, type SolverType } from '../components/LbmConfig';
 import MetricsChart, { type MetricsSample } from '../components/MetricsChart';
-import AepPanel from '../components/AepPanel';
+import AepPanel           from '../components/AepPanel';
+import WakeComparisonPanel from '../components/WakeComparisonPanel';
+import AblProfile          from '../components/AblProfile';
+import ReportExporter      from '../components/ReportExporter';
 
 // ── Turbine layout — scaled from domain size ────────────────────────────────
 function makeTurbines(nx: number, ny: number, nz: number): Turbine[] {
@@ -118,6 +121,7 @@ export default function OffshoreWindFarmLab() {
   // Metrics state
   const [metricsHistory, setMetricsHistory]  = useState<MetricsSample[]>([]);
   const [turbineLabels,  setTurbineLabels]   = useState<{label:string}[]>([]);
+  const [turbineGeom,    setTurbineGeom]     = useState<Turbine[]>([]);
 
   const mouseRef = useRef({ down:false, button:0, lastX:0, lastY:0 });
 
@@ -174,6 +178,7 @@ export default function OffshoreWindFarmLab() {
     await met.initialise(solver.macro, solver.turbineBuffer, solver.paramsBuffer);
     metricsRef.current = met;
     setTurbineLabels(turbines.map((_,i) => ({ label: `T${i+1}` })));
+    setTurbineGeom(turbines);
     setMetricsHistory([]);
     frameRef.current       = 0;
     metricsStepRef.current = 0;
@@ -184,8 +189,8 @@ export default function OffshoreWindFarmLab() {
     await r3d.initialise();
     rend3DRef.current = r3d;
 
-    // Particle system — initialise after renderer so we can wire trail buffer
-    const psys = new ParticleSystem(device, solver.macro, nx, ny, nz, windSpdRef.current * PHYS_TO_LAT);
+    // Particle system — helical tip vortex seeding + uniform inflow grid
+    const psys = new ParticleSystem(device, solver.macro, nx, ny, nz, windSpdRef.current * PHYS_TO_LAT, turbines);
     await psys.initialise();
     particleRef.current = psys;
     r3d.setParticleBuffer(psys.trailBuffer);
@@ -543,6 +548,15 @@ export default function OffshoreWindFarmLab() {
               </button>
               <p className="text-[10px] text-slate-500 mt-1">Gradient ascent on farm power</p>
             </Section>
+            {ready && (
+              <AblProfile
+                windSpeedMs={windSpeedMs}
+                hubHeightM={80}
+                roughnessM={roughness * 0.5}   // approx: 1 cell ≈ 0.5 m roughness
+                stabilityL={stabilityL * 0.5}
+                maxZ={150}
+              />
+            )}
             <div className="bg-black/50 backdrop-blur rounded-xl p-3 border border-white/10">
               <p className="text-[10px] text-slate-500 mb-1 uppercase tracking-wider">Visualisation</p>
               <div className="flex gap-1 mb-2">
@@ -573,7 +587,7 @@ export default function OffshoreWindFarmLab() {
           </div>
         </aside>
 
-        {/* Info badge (bottom-left) */}
+        {/* Info badge + tools (bottom-left) */}
         <div className="absolute bottom-4 left-4 flex flex-col gap-2 z-10">
           <div className="bg-black/50 backdrop-blur rounded-xl p-2.5 border border-white/10 text-[11px] text-slate-400 font-mono">
             <p className="text-slate-200 font-semibold mb-0.5">Collision model</p>
@@ -597,13 +611,27 @@ export default function OffshoreWindFarmLab() {
               <p className="text-purple-400">Coriolis: f={(coriolisF*1e4).toFixed(1)}×10⁻⁴</p>
             )}
           </div>
-          {ready && (
-            <AepPanel
-              history={metricsHistory}
-              turbines={turbineLabels}
-              windSpeedMs={windSpeedMs}
-            />
-          )}
+
+          {/* Tool buttons */}
+          <div className="flex flex-wrap gap-1.5">
+            {ready && (
+              <AepPanel history={metricsHistory} turbines={turbineLabels} windSpeedMs={windSpeedMs} />
+            )}
+            {ready && turbineGeom.length > 0 && (
+              <WakeComparisonPanel
+                turbines={turbineGeom} nx={preset.nx} ny={preset.ny}
+                windSpeedMs={windSpeedMs} windDirDeg={windDir} history={metricsHistory}
+              />
+            )}
+            {ready && (
+              <ReportExporter
+                canvasRef={canvasRef} history={metricsHistory} turbines={turbineLabels}
+                windSpeedMs={windSpeedMs} windDirDeg={windDir} solverType={solverType}
+                domainLabel={preset.label} roughness={roughness} stabilityL={stabilityL}
+                coriolisF={coriolisF} stepCount={stepCount} fps={fps}
+              />
+            )}
+          </div>
         </div>
       </div>
 
