@@ -13,6 +13,7 @@ import AepPanel           from '../components/AepPanel';
 import WakeComparisonPanel from '../components/WakeComparisonPanel';
 import AblProfile          from '../components/AblProfile';
 import ReportExporter      from '../components/ReportExporter';
+import Era5Importer        from '../components/Era5Importer';
 
 // ── Turbine layout — scaled from domain size ────────────────────────────────
 function makeTurbines(nx: number, ny: number, nz: number): Turbine[] {
@@ -631,6 +632,12 @@ export default function OffshoreWindFarmLab() {
                 coriolisF={coriolisF} stepCount={stepCount} fps={fps}
               />
             )}
+            <Era5Importer
+              onApply={(spd, dir) => {
+                setWindSpeedMs(spd);
+                setWindDir(dir);
+              }}
+            />
           </div>
         </div>
       </div>
