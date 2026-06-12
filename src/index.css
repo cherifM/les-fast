@@ -1,0 +1,28 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  overflow: hidden;
+  background: #020917;
+}
+
+/* Custom range-input styling */
+input[type='range'] {
+  @apply w-full accent-cyan-400 cursor-pointer;
+}
+
+/* Scrollbar for the controls panel */
+.controls-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.controls-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 2px;
+}

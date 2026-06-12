@@ -1,0 +1,179 @@
+import shaderCode from './lbmD3Q27.wgsl?raw';
+export { PHYS_TO_LAT, type SolverParams, type Turbine } from './lbmD3Q19';
+
+// D3Q27 velocity tables — must match lbmD3Q27.wgsl exactly
+const Q = 27;
+const CX = [ 0, 1,-1, 0, 0, 0, 0,  1,-1, 1,-1, 1,-1, 1,-1, 0, 0, 0, 0,  1,-1, 1,-1, 1,-1, 1,-1];
+const CY = [ 0, 0, 0, 1,-1, 0, 0,  1, 1,-1,-1, 0, 0, 0, 0, 1,-1, 1,-1,  1, 1,-1,-1, 1, 1,-1,-1];
+const CZ = [ 0, 0, 0, 0, 0, 1,-1,  0, 0, 0, 0, 1, 1,-1,-1, 1, 1,-1,-1,  1, 1, 1, 1,-1,-1,-1,-1];
+const W27 = [
+  8/27,
+  2/27,2/27,2/27,2/27,2/27,2/27,   // 6 faces
+  1/54,1/54,1/54,1/54,1/54,1/54,1/54,1/54,1/54,1/54,1/54,1/54, // 12 edges
+  1/216,1/216,1/216,1/216,1/216,1/216,1/216,1/216, // 8 corners
+];
+
+import type { SolverParams, Turbine } from './lbmD3Q19';
+
+export class LbmD3Q27Solver {
+  readonly device:   GPUDevice;
+  params:            SolverParams;
+  readonly turbines: Turbine[];
+
+  fA!:           GPUBuffer;
+  fB!:           GPUBuffer;
+  macro!:        GPUBuffer;
+  paramsBuffer!: GPUBuffer;
+  turbineBuffer!:GPUBuffer;
+
+  private pipeline!:  GPUComputePipeline;
+  private bgA!:       GPUBindGroup;
+  private bgB!:       GPUBindGroup;
+
+  ping = true;
+  time = 0;
+
+  constructor(device: GPUDevice, params: SolverParams, turbines: Turbine[]) {
+    this.device   = device;
+    this.params   = params;
+    this.turbines = turbines;
+  }
+
+  async initialise() {
+    const { nx, ny, nz } = this.params;
+    const nCells = nx * ny * nz;
+    const storageRW = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+
+    this.fA = this.device.createBuffer({ label: 'fA-27', size: nCells * Q * 4, usage: storageRW });
+    this.fB = this.device.createBuffer({ label: 'fB-27', size: nCells * Q * 4, usage: storageRW });
+    this.macro = this.device.createBuffer({
+      label: 'macro-27', size: nCells * 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    this.paramsBuffer = this.device.createBuffer({
+      label: 'solverParams-27', size: 256,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.turbineBuffer = this.device.createBuffer({
+      label: 'turbines-27', size: Math.max(1, this.turbines.length) * 32,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+
+    this.uploadParams();
+    this.uploadTurbines();
+    this._initDistributions();
+
+    const mod = this.device.createShaderModule({ label: 'lbm27-shader', code: shaderCode });
+    const info = await mod.getCompilationInfo();
+    const errors = info.messages.filter(m => m.type === 'error');
+    if (errors.length) throw new Error(`D3Q27 shader error: ${errors[0].message} (line ${errors[0].lineNum})`);
+
+    const bgl = this.device.createBindGroupLayout({
+      label: 'lbm27-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      ],
+    });
+    this.pipeline = this.device.createComputePipeline({
+      label: 'collide-stream-27',
+      layout: this.device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      compute: { module: mod, entryPoint: 'lbm_collide_stream' },
+    });
+    const mkBG = (label: string, fin: GPUBuffer, fout: GPUBuffer) =>
+      this.device.createBindGroup({ label, layout: bgl, entries: [
+        { binding: 0, resource: { buffer: fin } },
+        { binding: 1, resource: { buffer: fout } },
+        { binding: 2, resource: { buffer: this.macro } },
+        { binding: 3, resource: { buffer: this.turbineBuffer } },
+        { binding: 4, resource: { buffer: this.paramsBuffer } },
+      ]});
+    this.bgA = mkBG('bgA-27', this.fA, this.fB);
+    this.bgB = mkBG('bgB-27', this.fB, this.fA);
+  }
+
+  private _initDistributions() {
+    const { nx, ny, nz, dx, windSpeed, windDirectionDeg, turbulenceIntensity: ti } = this.params;
+    const rad  = windDirectionDeg * Math.PI / 180;
+    const data = new Float32Array(nx * ny * nz * Q);
+
+    for (let iz = 0; iz < nz; iz++) {
+      const z      = Math.max(iz * dx, 0.5);
+      const uScale = windSpeed * Math.pow(z / (24 * dx), 0.14);
+      const uxBase = -uScale * Math.sin(rad);
+      const uyBase = -uScale * Math.cos(rad);
+      const damp   = Math.min(iz / 6.0, 1.0);
+
+      for (let iy = 0; iy < ny; iy++) {
+        for (let ix = 0; ix < nx; ix++) {
+          const k1 = 0.098, k2 = 0.196, k3 = 0.524;
+          const dux = ti * uScale * damp * (
+            Math.sin(k1*iy + k1*iz + 1.1) * 0.50 +
+            Math.sin(k2*iy + k2*iz + 2.3) * 0.25 +
+            Math.sin(k3*iz + k3*iy + 3.7) * 0.12);
+          const duy = ti * uScale * damp * (
+            Math.sin(k1*iz + k1*iy + 4.2) * 0.50 +
+            Math.sin(k2*iz + k2*iy + 1.5) * 0.25 +
+            Math.sin(k3*iy + k3*iz + 5.1) * 0.12);
+          const duz = ti * uScale * 0.3 * damp * (
+            Math.sin(k1*iy + 0.7) * 0.5 +
+            Math.sin(k2*iy + k2*iz + 2.9) * 0.25);
+
+          const ux = uxBase + dux, uy = uyBase + duy, uz = duz;
+          const uu = ux*ux + uy*uy + uz*uz;
+          const cell = (iz * ny * nx + iy * nx + ix) * Q;
+          for (let q = 0; q < Q; q++) {
+            const cu = CX[q]*ux + CY[q]*uy + CZ[q]*uz;
+            data[cell + q] = W27[q] * (1 + 3*cu + 4.5*cu*cu - 1.5*uu);
+          }
+        }
+      }
+    }
+    this.device.queue.writeBuffer(this.fA, 0, data);
+    this.device.queue.writeBuffer(this.fB, 0, data);
+  }
+
+  uploadParams() {
+    const p = this.params;
+    const d = new Float32Array(16);
+    d[0]=p.nx; d[1]=p.ny; d[2]=p.nz; d[3]=p.dx;
+    d[4]=p.dt; d[5]=p.windSpeed; d[6]=p.windDirectionDeg; d[7]=p.turbulenceIntensity;
+    d[8]=p.smagorinskyCs; d[9]=p.wakeStrength; d[10]=this.turbines.length; d[11]=this.time;
+    d[12]=p.yawOffset;
+    d[13]=p.coriolisF  ?? 0;
+    d[14]=p.roughness  ?? 0.5;
+    d[15]=p.stabilityL ?? 0;
+    this.device.queue.writeBuffer(this.paramsBuffer, 0, d);
+  }
+
+  uploadTurbines() {
+    if (!this.turbines.length) return;
+    const d = new Float32Array(this.turbines.length * 8);
+    this.turbines.forEach((t, i) => {
+      const o = i*8;
+      d[o]=t.x; d[o+1]=t.y; d[o+2]=t.z; d[o+3]=t.radius;
+      d[o+4]=t.hubHeight; d[o+5]=t.ct; d[o+6]=t.yawDeg;
+    });
+    this.device.queue.writeBuffer(this.turbineBuffer, 0, d);
+  }
+
+  updateParams(partial: Partial<SolverParams>) {
+    Object.assign(this.params, partial);
+    this.uploadParams();
+  }
+
+  step(commandEncoder: GPUCommandEncoder) {
+    this.time += 1;
+    this.uploadParams();
+    const { nx, ny, nz } = this.params;
+    const pass = commandEncoder.beginComputePass({ label: 'lbm27-step' });
+    pass.setPipeline(this.pipeline);
+    pass.setBindGroup(0, this.ping ? this.bgA : this.bgB);
+    pass.dispatchWorkgroups(Math.ceil(nx/8), Math.ceil(ny/8), Math.ceil(nz/4));
+    pass.end();
+    this.ping = !this.ping;
+  }
+}

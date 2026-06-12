@@ -1,0 +1,157 @@
+import React, { useMemo, useState } from 'react';
+import type { MetricsSample } from './MetricsChart';
+
+interface Props {
+  history:     MetricsSample[];
+  turbines:    { label: string }[];
+  windSpeedMs: number;   // current physical wind speed (m/s)
+}
+
+// Weibull/Rayleigh PDF: k=2, scale c = Vmean * 2/sqrt(π)
+function rayleighPDF(v: number, vmean: number): number {
+  const c = vmean * Math.sqrt(Math.PI / 2);  // scale parameter
+  if (c <= 0 || v < 0) return 0;
+  return (2 * v / (c * c)) * Math.exp(-(v * v) / (c * c));
+}
+
+// Integrate Rayleigh PDF over wind speed bins to get probability in each bin
+function rayleighProbs(vmean: number, vBins: number[]): number[] {
+  return vBins.map(v => rayleighPDF(v, vmean) * 1.0);  // 1 m/s bins
+}
+
+// Turbine power curve: cubic below rated, rated above
+function pcTurbine(v: number, pRated: number, vRated = 12, vIn = 3, vOut = 25): number {
+  if (v < vIn || v > vOut) return 0;
+  if (v >= vRated) return pRated;
+  return pRated * Math.pow((v - vIn) / (vRated - vIn), 3);
+}
+
+export default function AepPanel({ history, turbines, windSpeedMs }: Props) {
+  const [vmean,      setVmean]      = useState(8.5);   // site mean wind speed
+  const [vRated,     setVRated]     = useState(12);    // rated wind speed
+  const [nTurbines,  setNTurbines]  = useState(Math.max(turbines.length, 1));
+  const [showPanel,  setShowPanel]  = useState(false);
+
+  // Average power from recent metrics history
+  const recentPower = useMemo(() => {
+    if (!history.length) return 0;
+    const last = Math.min(history.length, 50);
+    const slice = history.slice(history.length - last);
+    const totalW = slice.reduce((s, sample) =>
+      s + sample.metrics.reduce((ss, m) => ss + m.power, 0), 0);
+    return totalW / slice.length;
+  }, [history]);
+
+  // Estimate rated power from current simulation at rated wind speed (extrapolate from Cp)
+  // P_rated = P_sim × (v_rated / v_sim)^3
+  const pRatedEst = useMemo(() => {
+    if (recentPower <= 0 || windSpeedMs <= 0) return 5e6;  // default 5 MW
+    const ratio = vRated / windSpeedMs;
+    return recentPower * Math.pow(ratio, 3);
+  }, [recentPower, windSpeedMs, vRated]);
+
+  // AEP calculation: integrate power curve over Rayleigh distribution
+  const { aepFarm, cfFarm, speedBins, probBins, powerBins } = useMemo(() => {
+    const vBins = Array.from({ length: 26 }, (_, i) => i);   // 0–25 m/s
+    const probs = rayleighProbs(vmean, vBins);
+    const totalProb = probs.reduce((s, p) => s + p, 0);
+    const normProbs = probs.map(p => p / Math.max(totalProb, 0.001));
+
+    const farmPRated = pRatedEst * nTurbines;
+    const powerB = vBins.map(v => pcTurbine(v, farmPRated, vRated));
+
+    const aepFarm = 8760 * vBins.reduce((s, v, i) => s + normProbs[i] * powerB[i], 0);
+    const cfFarm  = aepFarm / Math.max(8760 * farmPRated, 1);
+
+    return { aepFarm, cfFarm, speedBins: vBins, probBins: normProbs, powerBins: powerB };
+  }, [vmean, vRated, pRatedEst, nTurbines]);
+
+  // Per-turbine AEP from sim metrics
+  const perTurbineAep = useMemo(() => {
+    if (!history.length || !turbines.length) return [];
+    const last = Math.min(history.length, 100);
+    const slice = history.slice(history.length - last);
+    return turbines.map((_, ti) => {
+      const avgP = slice.reduce((s, smp) => s + (smp.metrics[ti]?.power ?? 0), 0) / slice.length;
+      // Scale to full year at site Vmean: simple capacity factor weighting
+      const simCf = avgP / Math.max(pRatedEst, 1);
+      const siteP  = pRatedEst * Math.min(cfFarm / Math.max(simCf, 0.001), 1.5);
+      return 8760 * siteP / 1e6;  // GWh
+    });
+  }, [history, turbines, pRatedEst, cfFarm]);
+
+  if (!showPanel) {
+    return (
+      <button onClick={() => setShowPanel(true)}
+        className="bg-black/50 backdrop-blur text-white text-xs border border-white/10 rounded px-3 py-1 hover:bg-white/10">
+        ⚡ AEP Calculator
+      </button>
+    );
+  }
+
+  return (
+    <div className="bg-gray-900/95 backdrop-blur border border-gray-700 rounded-xl p-3 text-white text-xs w-72">
+      <div className="flex justify-between items-center mb-2">
+        <span className="font-bold text-sm text-yellow-300">⚡ AEP Calculator</span>
+        <button onClick={() => setShowPanel(false)} className="text-gray-400 hover:text-white">✕</button>
+      </div>
+
+      {/* Site wind resource */}
+      <div className="mb-2 border-t border-gray-700 pt-2">
+        <div className="text-gray-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">Site Wind Resource</div>
+        <label className="flex items-center gap-2 mb-1">
+          <span className="text-gray-300 w-28">Mean wind (m/s):</span>
+          <input type="range" min={4} max={14} step={0.5} value={vmean}
+            onChange={e => setVmean(+e.target.value)} className="flex-1 h-1 accent-yellow-400" />
+          <span className="text-yellow-300 font-mono w-8">{vmean}</span>
+        </label>
+        <label className="flex items-center gap-2 mb-1">
+          <span className="text-gray-300 w-28">Rated speed (m/s):</span>
+          <input type="range" min={8} max={16} step={1} value={vRated}
+            onChange={e => setVRated(+e.target.value)} className="flex-1 h-1 accent-yellow-400" />
+          <span className="text-yellow-300 font-mono w-8">{vRated}</span>
+        </label>
+        <label className="flex items-center gap-2">
+          <span className="text-gray-300 w-28">Turbine count:</span>
+          <input type="range" min={1} max={20} step={1} value={nTurbines}
+            onChange={e => setNTurbines(+e.target.value)} className="flex-1 h-1 accent-yellow-400" />
+          <span className="text-yellow-300 font-mono w-8">{nTurbines}</span>
+        </label>
+      </div>
+
+      {/* Farm summary */}
+      <div className="mb-2 border-t border-gray-700 pt-2">
+        <div className="text-gray-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">Farm Summary</div>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
+          <div className="text-gray-400">Est. rated power:</div>
+          <div className="text-cyan-300 font-mono">{(pRatedEst * nTurbines / 1e6).toFixed(1)} MW</div>
+          <div className="text-gray-400">Farm AEP:</div>
+          <div className="text-yellow-300 font-mono font-bold">{(aepFarm / 1e9).toFixed(2)} GWh</div>
+          <div className="text-gray-400">Capacity factor:</div>
+          <div className="text-green-300 font-mono">{(cfFarm * 100).toFixed(1)} %</div>
+          <div className="text-gray-400">CO₂ offset:</div>
+          <div className="text-emerald-300 font-mono">{(aepFarm / 1e9 * 0.4).toFixed(1)} kt/yr</div>
+        </div>
+      </div>
+
+      {/* Per-turbine AEP */}
+      {perTurbineAep.length > 0 && (
+        <div className="border-t border-gray-700 pt-2">
+          <div className="text-gray-400 mb-1 font-semibold uppercase tracking-wider text-[10px]">Per-Turbine AEP (est.)</div>
+          <div className="flex flex-wrap gap-1">
+            {perTurbineAep.map((aep, i) => (
+              <div key={i} className="bg-gray-800 rounded px-1.5 py-0.5 text-[10px]">
+                <span className="text-gray-400">T{i+1} </span>
+                <span className="text-cyan-300 font-mono">{aep.toFixed(1)} GWh</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="mt-2 text-[10px] text-gray-600 border-t border-gray-800 pt-1">
+        Based on Rayleigh wind distribution (k=2) + sim Cp at {windSpeedMs} m/s
+      </div>
+    </div>
+  );
+}

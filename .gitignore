@@ -1,0 +1,47 @@
+node_modules/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Distribution / packaging
+*.egg-info/
+dist/
+build/
+*.egg
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Generated FEPM JSON outputs (converter artefacts)
+*_fepm.json
+output_*.json
+
+# Temporary / backup files
+*.tmp
+*.bak
+*.orig
+*.zip
+
+
