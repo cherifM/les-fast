@@ -133,9 +133,17 @@ export class Renderer3D {
     );
     this.device.queue.writeBuffer(this.camBuffer, 0, this.camArray);
 
+    // Guard against canvas being resized/invalidated between frames
+    let texture: GPUTexture;
+    try {
+      texture = this.ctx.getCurrentTexture();
+    } catch {
+      return;   // skip this frame — context will be valid next frame
+    }
+
     const pass = enc.beginRenderPass({
       colorAttachments: [{
-        view:       this.ctx.getCurrentTexture().createView(),
+        view:       texture.createView(),
         loadOp:     'clear', storeOp: 'store',
         clearValue: { r: 0.05, g: 0.10, b: 0.20, a: 1 },
       }],

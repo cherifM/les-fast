@@ -92,6 +92,7 @@ export default function OffshoreWindFarmLab() {
   const metricsStepRef = useRef(0);
   const particleFrame  = useRef(0);
   const lastFrameMs    = useRef(performance.now());
+  const pendingResizeRef = useRef<{w:number; h:number} | null>(null);
 
   const [ready,    setReady]    = useState(false);
   const [gpuError, setGpuError] = useState('');
@@ -261,20 +262,41 @@ export default function OffshoreWindFarmLab() {
         rafRef.current = requestAnimationFrame(loop);
         const now = performance.now();
         fpsFrames++;
+
+        // ── Apply pending canvas resize at a safe frame boundary ──────────
+        // (Never resize mid-frame; that invalidates the WebGPU swap texture)
+        const pr = pendingResizeRef.current;
+        if (pr) {
+          pendingResizeRef.current = null;
+          const canvas = canvasRef.current!;
+          if (canvas.width !== pr.w || canvas.height !== pr.h) {
+            canvas.width  = pr.w;
+            canvas.height = pr.h;
+            ctxRef.current?.configure({
+              device: deviceRef.current!,
+              format: navigator.gpu.getPreferredCanvasFormat(),
+              alphaMode: 'opaque',
+            });
+          }
+        }
+
+        // ── Throttled UI state updates (every 500 ms) ─────────────────────
+        // Calling setState every RAF frame triggers constant React re-renders
+        // which cause layout recalculations and can re-trigger ResizeObserver.
         if (now - lastFpsTime >= 500) {
-          setFps(Math.round(fpsFrames*1000/(now-lastFpsTime)));
+          setFps(Math.round(fpsFrames * 1000 / (now - lastFpsTime)));
+          setStepCount(frameRef.current);
+          setStepsPerFrame(stepsPFRef.current);
           fpsFrames = 0; lastFpsTime = now;
         }
 
-        // Adaptive SPF: if frame takes >22 ms, reduce; if <14 ms, increase
+        // ── Adaptive SPF (ref-only, no setState) ─────────────────────────
         const dt = now - lastFrameMs.current;
         lastFrameMs.current = now;
         if (dt > 22 && stepsPFRef.current > 1) {
           stepsPFRef.current = Math.max(1, stepsPFRef.current - 1);
-          setStepsPerFrame(stepsPFRef.current);
         } else if (dt < 14 && stepsPFRef.current < 32) {
           stepsPFRef.current = Math.min(32, stepsPFRef.current + 1);
-          setStepsPerFrame(stepsPFRef.current);
         }
 
         const solver = solverRef.current;
@@ -368,7 +390,7 @@ export default function OffshoreWindFarmLab() {
 
         r3d.render(enc, frameRef.current*0.016, windDirRef.current, windSpdRef.current*PHYS_TO_LAT, vizModeRef.current);
         deviceRef.current!.queue.submit([enc.finish()]);
-        setStepCount(frameRef.current);
+        // (setStepCount is throttled above in the 500ms FPS timer block)
       }
       loop();
     })().catch(e => setGpuError(String(e)));
@@ -402,9 +424,31 @@ export default function OffshoreWindFarmLab() {
     function loop2() {
       rafRef.current = requestAnimationFrame(loop2);
       const now2 = performance.now(); fpsFrames2++;
-      if (now2 - lastFpsTime2 >= 500) {
-        setFps(Math.round(fpsFrames2*1000/(now2-lastFpsTime2))); fpsFrames2=0; lastFpsTime2=now2;
+
+      // Apply pending canvas resize at frame boundary
+      const pr2 = pendingResizeRef.current;
+      if (pr2) {
+        pendingResizeRef.current = null;
+        const cv2 = canvasRef.current!;
+        if (cv2.width !== pr2.w || cv2.height !== pr2.h) {
+          cv2.width  = pr2.w;
+          cv2.height = pr2.h;
+          ctxRef.current?.configure({
+            device: deviceRef.current!,
+            format: navigator.gpu.getPreferredCanvasFormat(),
+            alphaMode: 'opaque',
+          });
+        }
       }
+
+      // Throttled UI state updates
+      if (now2 - lastFpsTime2 >= 500) {
+        setFps(Math.round(fpsFrames2*1000/(now2-lastFpsTime2)));
+        setStepCount(frameRef.current);
+        setStepsPerFrame(stepsPFRef.current);
+        fpsFrames2=0; lastFpsTime2=now2;
+      }
+
       const solver2 = solverRef.current; const r3d2 = rend3DRef.current;
       const met2 = metricsRef.current;   const psys2 = particleRef.current;
       if (!solver2 || !r3d2) return;
@@ -457,7 +501,7 @@ export default function OffshoreWindFarmLab() {
       }
       r3d2.render(enc2,frameRef.current*0.016,windDirRef.current,windSpdRef.current*PHYS_TO_LAT,vizModeRef.current);
       deviceRef.current!.queue.submit([enc2.finish()]);
-      setStepCount(frameRef.current);
+      // (setStepCount throttled above in 500ms block)
     }
     loop2();
   }, [solverType, domainIdx, windSpeedMs, windDir, ti, cs, wakeStrength, yawOffset,
@@ -481,14 +525,18 @@ export default function OffshoreWindFarmLab() {
   }, []);
 
   // ── Canvas resize observer ─────────────────────────────────────────────────
+  // IMPORTANT: never mutate canvas.width/height here — it fires mid-frame and
+  // invalidates the WebGPU swap-chain texture causing black flashes.
+  // Instead, store the desired size in pendingResizeRef; the RAF loop applies
+  // it at a safe frame boundary before any GPU work.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ro = new ResizeObserver(() => {
-      const dpr = window.devicePixelRatio;
+      const dpr = window.devicePixelRatio || 1;
       const w   = Math.round(canvas.clientWidth  * dpr);
       const h   = Math.round(canvas.clientHeight * dpr);
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      if (w > 0 && h > 0) pendingResizeRef.current = { w, h };
     });
     ro.observe(canvas);
     return () => ro.disconnect();
