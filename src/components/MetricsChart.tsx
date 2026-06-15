@@ -146,10 +146,12 @@ export default function MetricsChart({ history, turbines, uRef, visible }: Props
 
   useEffect(() => { draw(); }, [draw]);
 
-  if (!visible) return null;
-
+  // Use CSS visibility (not conditional render) so the 180px height is
+  // always reserved — avoiding layout shifts that resize the WebGPU canvas
   return (
-    <div className="bg-gray-900 border-t border-gray-700 p-2 flex gap-2 overflow-x-auto" style={{height:'180px'}}>
+    <div
+      className="bg-gray-900 border-t border-gray-700 p-2 flex gap-2 overflow-x-auto"
+      style={{ height: '180px', visibility: visible ? 'visible' : 'hidden' }}>
       <canvas ref={powerRef}  width={320} height={160} className="rounded" />
       <canvas ref={thrustRef} width={320} height={160} className="rounded" />
       <canvas ref={velRef}    width={320} height={160} className="rounded" />

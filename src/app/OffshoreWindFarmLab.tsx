@@ -92,7 +92,6 @@ export default function OffshoreWindFarmLab() {
   const metricsStepRef = useRef(0);
   const particleFrame  = useRef(0);
   const lastFrameMs    = useRef(performance.now());
-  const pendingResizeRef = useRef<{w:number; h:number} | null>(null);
 
   const [ready,    setReady]    = useState(false);
   const [gpuError, setGpuError] = useState('');
@@ -263,26 +262,22 @@ export default function OffshoreWindFarmLab() {
         const now = performance.now();
         fpsFrames++;
 
-        // ── Apply pending canvas resize at a safe frame boundary ──────────
-        // (Never resize mid-frame; that invalidates the WebGPU swap texture)
-        const pr = pendingResizeRef.current;
-        if (pr) {
-          pendingResizeRef.current = null;
+        // ── Inline canvas resize check (no ResizeObserver, no ctx.configure) ─
+        // Do this FIRST — before any GPU work — so getCurrentTexture() gets
+        // a fresh texture of the correct new dimensions.
+        {
           const canvas = canvasRef.current!;
-          if (canvas.width !== pr.w || canvas.height !== pr.h) {
-            canvas.width  = pr.w;
-            canvas.height = pr.h;
-            ctxRef.current?.configure({
-              device: deviceRef.current!,
-              format: navigator.gpu.getPreferredCanvasFormat(),
-              alphaMode: 'opaque',
-            });
+          const dpr = window.devicePixelRatio || 1;
+          const wW  = Math.round(canvas.clientWidth  * dpr);
+          const wH  = Math.round(canvas.clientHeight * dpr);
+          if (wW > 0 && wH > 0 && (canvas.width !== wW || canvas.height !== wH)) {
+            canvas.width  = wW;
+            canvas.height = wH;
+            // No ctx.configure() needed — WebGPU auto-updates swapchain on resize
           }
         }
 
         // ── Throttled UI state updates (every 500 ms) ─────────────────────
-        // Calling setState every RAF frame triggers constant React re-renders
-        // which cause layout recalculations and can re-trigger ResizeObserver.
         if (now - lastFpsTime >= 500) {
           setFps(Math.round(fpsFrames * 1000 / (now - lastFpsTime)));
           setStepCount(frameRef.current);
@@ -290,7 +285,7 @@ export default function OffshoreWindFarmLab() {
           fpsFrames = 0; lastFpsTime = now;
         }
 
-        // ── Adaptive SPF (ref-only, no setState) ─────────────────────────
+        // ── Adaptive SPF (ref-only, no setState in hot path) ─────────────
         const dt = now - lastFrameMs.current;
         lastFrameMs.current = now;
         if (dt > 22 && stepsPFRef.current > 1) {
@@ -425,19 +420,15 @@ export default function OffshoreWindFarmLab() {
       rafRef.current = requestAnimationFrame(loop2);
       const now2 = performance.now(); fpsFrames2++;
 
-      // Apply pending canvas resize at frame boundary
-      const pr2 = pendingResizeRef.current;
-      if (pr2) {
-        pendingResizeRef.current = null;
+      // Inline canvas resize (no ResizeObserver, no ctx.configure)
+      {
         const cv2 = canvasRef.current!;
-        if (cv2.width !== pr2.w || cv2.height !== pr2.h) {
-          cv2.width  = pr2.w;
-          cv2.height = pr2.h;
-          ctxRef.current?.configure({
-            device: deviceRef.current!,
-            format: navigator.gpu.getPreferredCanvasFormat(),
-            alphaMode: 'opaque',
-          });
+        const dpr2 = window.devicePixelRatio || 1;
+        const wW2  = Math.round(cv2.clientWidth  * dpr2);
+        const wH2  = Math.round(cv2.clientHeight * dpr2);
+        if (wW2 > 0 && wH2 > 0 && (cv2.width !== wW2 || cv2.height !== wH2)) {
+          cv2.width  = wW2;
+          cv2.height = wH2;
         }
       }
 
@@ -524,23 +515,10 @@ export default function OffshoreWindFarmLab() {
     solverRef.current.updateParams({ windDirectionDeg: dirs[0] });
   }, []);
 
-  // ── Canvas resize observer ─────────────────────────────────────────────────
-  // IMPORTANT: never mutate canvas.width/height here — it fires mid-frame and
-  // invalidates the WebGPU swap-chain texture causing black flashes.
-  // Instead, store the desired size in pendingResizeRef; the RAF loop applies
-  // it at a safe frame boundary before any GPU work.
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ro = new ResizeObserver(() => {
-      const dpr = window.devicePixelRatio || 1;
-      const w   = Math.round(canvas.clientWidth  * dpr);
-      const h   = Math.round(canvas.clientHeight * dpr);
-      if (w > 0 && h > 0) pendingResizeRef.current = { w, h };
-    });
-    ro.observe(canvas);
-    return () => ro.disconnect();
-  }, []);
+  // ── Canvas resize: checked inline at the start of each RAF frame ────────────
+  // No ResizeObserver and no ctx.configure() call after resize.
+  // Per WebGPU spec, setting canvas.width/height automatically updates the
+  // swapchain texture on the next getCurrentTexture() — no reconfigure needed.
   // ── Reactive param updates ────────────────────────────────────────────────
   const upd = useCallback((p:Partial<SolverParams>)=>solverRef.current?.updateParams(p), []);
   useEffect(()=>{ upd({windSpeed:windSpeedMs*PHYS_TO_LAT}); }, [windSpeedMs, upd]);
