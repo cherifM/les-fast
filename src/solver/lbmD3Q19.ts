@@ -64,6 +64,13 @@ export class LbmD3Q19Solver {
   ping = true;
   time = 0;
 
+  // Uniform ring: each sub-step writes its own slot so time-dependent forcing
+  // advances per step even when steps are batched into one submit.
+  // SLOT = minUniformBufferOffsetAlignment (256); RING ≥ max stepsPerFrame (32).
+  private static readonly SLOT = 256;
+  private static readonly RING = 32;
+  private slot = 0;
+
   constructor(device: GPUDevice, params: SolverParams, turbines: Turbine[]) {
     this.device   = device;
     this.params   = params;
@@ -98,7 +105,7 @@ export class LbmD3Q19Solver {
 
     this.paramsBuffer = this.device.createBuffer({
       label: 'solverParams',
-      size:  256,
+      size:  LbmD3Q19Solver.SLOT * LbmD3Q19Solver.RING,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -134,7 +141,7 @@ export class LbmD3Q19Solver {
         { binding: 3, visibility: GPUShaderStage.COMPUTE,
           buffer: { type: 'read-only-storage' } },
         { binding: 4, visibility: GPUShaderStage.COMPUTE,
-          buffer: { type: 'uniform' } },
+          buffer: { type: 'uniform', hasDynamicOffset: true } },
       ],
     });
 
@@ -153,7 +160,7 @@ export class LbmD3Q19Solver {
           { binding: 1, resource: { buffer: fout           } },
           { binding: 2, resource: { buffer: this.macro     } },
           { binding: 3, resource: { buffer: this.turbineBuffer } },
-          { binding: 4, resource: { buffer: this.paramsBuffer  } },
+          { binding: 4, resource: { buffer: this.paramsBuffer, offset: 0, size: LbmD3Q19Solver.SLOT } },
         ],
       });
 
@@ -223,7 +230,7 @@ export class LbmD3Q19Solver {
 
   // ── Parameter uploads ─────────────────────────────────────────
 
-  uploadParams() {
+  uploadParams(offset = 0) {
     const p    = this.params;
     const data = new Float32Array(16);
     data[ 0] = p.nx;

@@ -70,7 +70,7 @@ fn weight(q: u32) -> f32 {
 fn oppositeDir(q: u32) -> u32 {
   var o = array<u32,27>(
     0u, 2u, 1u, 4u, 3u, 6u, 5u,
-    9u,10u, 7u, 8u,13u,14u,11u,12u,17u,18u,15u,16u,
+   10u, 9u, 8u, 7u,14u,13u,12u,11u,18u,17u,16u,15u,
    26u,25u,24u,23u,22u,21u,20u,19u
   );
   return o[q];

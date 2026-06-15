@@ -17,8 +17,12 @@ export class SolverMetrics {
   private pipeline!:    GPUComputePipeline;
   private bg!:          GPUBindGroup;
   private metricsGPU!:  GPUBuffer;   // write target (storage)
-  private staging!:     GPUBuffer;   // CPU readback
-  private pendingRead = false;
+  // Double-buffered CPU readback: a dispatch() copy must never target a staging
+  // buffer that read() still has mapped, or the whole command buffer becomes
+  // invalid and the frame's render is dropped (visible as flicker, esp. on Windows).
+  private staging:      GPUBuffer[] = [];
+  private inFlight:     boolean[]   = [false, false];
+  private latestSlot   = -1;         // slot holding the most recent copy
 
   constructor(device: GPUDevice, turbines: Turbine[]) {
     this.device   = device;
@@ -37,10 +41,10 @@ export class SolverMetrics {
       label: 'metricsGPU', size: N * stride,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
-    this.staging = this.device.createBuffer({
-      label: 'metricsStagging', size: N * stride,
+    this.staging = [0, 1].map(i => this.device.createBuffer({
+      label: `metricsStaging${i}`, size: N * stride,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-    });
+    }));
 
     const mod = this.device.createShaderModule({ label: 'metrics-shader', code: shaderCode });
     const bgl = this.device.createBindGroupLayout({
@@ -69,30 +73,39 @@ export class SolverMetrics {
 
   /** Dispatch metrics compute pass (call inside an existing encoder). */
   dispatch(enc: GPUCommandEncoder) {
+    // Write into the staging slot that is NOT the most recently read one; if it is
+    // still mapped by an in-flight read(), skip this sample rather than corrupt the
+    // command buffer (which would drop the frame's render and flicker the screen).
+    const slot = this.latestSlot === 0 ? 1 : 0;
+    if (this.inFlight[slot]) return;
+
     const pass = enc.beginComputePass({ label: 'metrics-pass' });
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.bg);
     pass.dispatchWorkgroups(this.turbines.length);
     pass.end();
     // Copy result to staging for async CPU readback
-    enc.copyBufferToBuffer(this.metricsGPU, 0, this.staging, 0, this.turbines.length * 16);
+    enc.copyBufferToBuffer(this.metricsGPU, 0, this.staging[slot], 0, this.turbines.length * 16);
+    this.latestSlot = slot;
   }
 
-  /** Async readback of last dispatched metrics. Returns null if read already in-flight. */
+  /** Async readback of last dispatched metrics. Returns null if nothing fresh to read. */
   async read(): Promise<TurbineMetrics[] | null> {
-    if (this.pendingRead) return null;
-    this.pendingRead = true;
+    const slot = this.latestSlot;
+    if (slot < 0 || this.inFlight[slot]) return null;
+    this.inFlight[slot] = true;
     try {
-      await this.staging.mapAsync(GPUMapMode.READ);
-      const raw   = new Float32Array(this.staging.getMappedRange());
+      const buf = this.staging[slot];
+      await buf.mapAsync(GPUMapMode.READ);
+      const raw   = new Float32Array(buf.getMappedRange());
       const result: TurbineMetrics[] = [];
       for (let i = 0; i < this.turbines.length; i++) {
         result.push({ uDisc: raw[i*4], power: raw[i*4+1], thrust: raw[i*4+2] });
       }
-      this.staging.unmap();
+      buf.unmap();
       return result;
     } finally {
-      this.pendingRead = false;
+      this.inFlight[slot] = false;
     }
   }
 }

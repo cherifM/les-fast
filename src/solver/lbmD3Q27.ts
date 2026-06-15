@@ -33,6 +33,14 @@ export class LbmD3Q27Solver {
   ping = true;
   time = 0;
 
+  // Uniform ring: each sub-step in a frame writes its own slot so the
+  // time-dependent forcing (rotor azimuth, inflow turbulence) advances per
+  // step even when many steps are batched into one command submit.
+  // SLOT = minUniformBufferOffsetAlignment (256); RING ≥ max stepsPerFrame (32).
+  private static readonly SLOT = 256;
+  private static readonly RING = 32;
+  private slot = 0;
+
   constructor(device: GPUDevice, params: SolverParams, turbines: Turbine[]) {
     this.device   = device;
     this.params   = params;
@@ -51,7 +59,7 @@ export class LbmD3Q27Solver {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
     this.paramsBuffer = this.device.createBuffer({
-      label: 'solverParams-27', size: 256,
+      label: 'solverParams-27', size: LbmD3Q27Solver.SLOT * LbmD3Q27Solver.RING,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.turbineBuffer = this.device.createBuffer({
@@ -75,7 +83,7 @@ export class LbmD3Q27Solver {
         { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', hasDynamicOffset: true } },
       ],
     });
     this.pipeline = this.device.createComputePipeline({
@@ -89,7 +97,7 @@ export class LbmD3Q27Solver {
         { binding: 1, resource: { buffer: fout } },
         { binding: 2, resource: { buffer: this.macro } },
         { binding: 3, resource: { buffer: this.turbineBuffer } },
-        { binding: 4, resource: { buffer: this.paramsBuffer } },
+        { binding: 4, resource: { buffer: this.paramsBuffer, offset: 0, size: LbmD3Q27Solver.SLOT } },
       ]});
     this.bgA = mkBG('bgA-27', this.fA, this.fB);
     this.bgB = mkBG('bgB-27', this.fB, this.fA);
@@ -136,7 +144,7 @@ export class LbmD3Q27Solver {
     this.device.queue.writeBuffer(this.fB, 0, data);
   }
 
-  uploadParams() {
+  uploadParams(offset = 0) {
     const p = this.params;
     const d = new Float32Array(16);
     d[0]=p.nx; d[1]=p.ny; d[2]=p.nz; d[3]=p.dx;
@@ -146,7 +154,9 @@ export class LbmD3Q27Solver {
     d[13]=p.coriolisF  ?? 0;
     d[14]=p.roughness  ?? 0.5;
     d[15]=p.stabilityL ?? 0;
-    this.device.queue.writeBuffer(this.paramsBuffer, 0, d);
+    // Slot 0 is the canonical copy read by external consumers (metrics);
+    // per-step writes target rotating slots via the `offset` argument.
+    this.device.queue.writeBuffer(this.paramsBuffer, offset, d);
   }
 
   uploadTurbines() {
@@ -167,13 +177,15 @@ export class LbmD3Q27Solver {
 
   step(commandEncoder: GPUCommandEncoder) {
     this.time += 1;
-    this.uploadParams();
+    const off = this.slot * LbmD3Q27Solver.SLOT;
+    this.uploadParams(off);        // write this step's time to its own ring slot
     const { nx, ny, nz } = this.params;
     const pass = commandEncoder.beginComputePass({ label: 'lbm27-step' });
     pass.setPipeline(this.pipeline);
-    pass.setBindGroup(0, this.ping ? this.bgA : this.bgB);
+    pass.setBindGroup(0, this.ping ? this.bgA : this.bgB, [off]);
     pass.dispatchWorkgroups(Math.ceil(nx/8), Math.ceil(ny/8), Math.ceil(nz/4));
     pass.end();
     this.ping = !this.ping;
+    this.slot = (this.slot + 1) % LbmD3Q27Solver.RING;
   }
 }

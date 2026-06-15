@@ -108,7 +108,10 @@ function dirWeightedAep(
   const counts = Array(results.length).fill(0);
   const total = records.length || 1;
   for (const rec of records) {
-    const s = Math.floor(((rec.dir % 360) + 360) % 360 / sectorAngle) % results.length;
+    // Center each sector on its swept direction (0°, sectorAngle, …) so a
+    // record is credited to the *nearest* swept direction, not the one below it.
+    const shifted = ((rec.dir + sectorAngle / 2) % 360 + 360) % 360;
+    const s = Math.floor(shifted / sectorAngle) % results.length;
     counts[s]++;
   }
   const freqs = counts.map(c => c / total);
@@ -124,7 +127,12 @@ export default function DirectionSweep({
   const [stepsPerDir,setStepsPerDir]= useState(300);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  const isRunning = sweepProgress > 0 && sweepProgress < 1;
+  // Track running explicitly: sweepProgress stays 0 for the entire first
+  // direction, so it can't tell us the sweep has started.
+  const [started, setStarted] = useState(false);
+  const isRunning = started;
+  // Clear running state once results land (sweep finished).
+  useEffect(() => { if (sweepResults) setStarted(false); }, [sweepResults]);
 
   // Redraw polar chart when results update
   useEffect(() => {
@@ -189,7 +197,7 @@ export default function DirectionSweep({
         </div>
       ) : (
         <button
-          onClick={() => onStartSweep(nDirs, stepsPerDir)}
+          onClick={() => { setStarted(true); onStartSweep(nDirs, stepsPerDir); }}
           disabled={isRunning}
           className="w-full py-1.5 mb-2 rounded text-[11px] font-semibold border bg-purple-500/20 border-purple-500/50 text-purple-300 hover:bg-purple-500/30 disabled:opacity-40">
           ▶ Run {nDirs}-direction sweep (~{Math.round(nDirs * stepsPerDir / 30)} s GPU time)

@@ -611,7 +611,7 @@ export default function OffshoreWindFarmLab() {
           }}
           onSolverChange={t => { setSolverType(t); }}
           onStepsChange={n => setStepsPerFrame(n)}
-          onDomainChange={i => setDomainIdx(i)}
+          onDomainChange={i => { customTurbinesRef.current = null; setDomainIdx(i); }}
           onRestart={handleRestart}
         />
 
