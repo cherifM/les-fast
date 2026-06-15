@@ -52,8 +52,6 @@ A real-time, browser-based Large Eddy Simulation (LES) of an offshore wind farm 
 | **ERA5 Metocean Import** | Drag-and-drop CSV; auto-detects u100/v100, u10/v10, or wspd/wdir columns; computes site stats (mean speed, direction, dominant sector); applies settings to simulation |
 | **Turbine Layout Editor** | Canvas drag-drop editor: add/move/delete turbines over the full domain; apply layout restarts the solver with new positions |
 | **Multi-Direction LBM Sweep** | Runs solver for N directions (4–16), records steady-state farm power; polar power chart; direction-weighted AEP when ERA5 data is loaded |
-| **Report Exporter** | HTML report with canvas snapshot, physics parameters, turbine performance table, embedded CSV |
-| **Auto-yaw Optimization** | Gradient-ascent yaw control: perturbs global yaw offset, keeps change if farm power improves >1% |
 | **Report Exporter** | Full HTML report with canvas snapshot, physics parameters, turbine performance table, embedded CSV |
 | **Auto-yaw Optimization** | Gradient-ascent yaw control: perturbs global yaw offset, keeps change if farm power improves >1% |
 
