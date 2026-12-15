@@ -276,6 +276,35 @@ Implemented from `ideas.md` in its suggested order (smart subset):
 
 ---
 
+# Review 8 — ideas.md Phase A verification + performance (2026-12-15)
+
+- **Taylor–Green check**: KE decay matches analytic ν within ~2% at N=48;
+  short-time L2 errors 1.6e-3/1.2e-3/0.7e-3 at N=24/32/48 (smoke-grade,
+  transient-dominated). D3Q19 consistent.
+- **Actuator-disc benchmark**: metrics thrust ≡ applied Ct′ thrust
+  (0.5698); measured induction a=0.159 vs theory 0.265 (coarse viscous ALM).
+- **Grid convergence**: Small/Medium/Large wake deficits measured; near-wake
+  deficit grows with refinement (Large overshoots Gaussian), far wake
+  recovers faster than Gaussian at all resolutions. Non-monotone vs the
+  analytical model — Medium closest overall.
+- **Acoustic pulse**: apparent outlet reflection ≈0.55 incl. spreading/
+  damping (sponge outlet); energy decays 131→11 over 400 steps.
+- **Performance**: Π from raw moments, single-exp actuator kernel, redundant
+  normalizes removed, direct TRT ±-mode algebra, hoisted windVector.
+  D3Q27: 205 MLUPS (RADV) / 244 (RTX 3060); D3Q19: 321 / 405. RTX engaged
+  via VK_ICD_FILENAMES (99% util); both GPUs similar ⇒ compute-bound.
+- **AA in-place streaming deferred**: with direction-aware inflow/outflow/
+  wall BCs + regularized inlet, AA is high-risk and traffic-neutral
+  (swap pass reads/writes the same population volume); memory saving is
+  its only certain win. Revisit only if Large-preset memory becomes the
+  binding constraint.
+- Kernel e2e test had a vacuous comparison loop (NZ=16 < 2×margin);
+  fixed box/margin + compared-count assertion. Real maxDiff 1.217e-6.
+- App bug found en route: Medium/Large exceed default 128 MB
+  maxStorageBufferBindingSize — app now requests adapter max limits.
+
+---
+
 # Review 4 — Real-GPU verification findings (2026-12-15)
 
 Ran the app on a real GPU (RTX 3060/AMD via ANGLE-Vulkan + Playwright) and found

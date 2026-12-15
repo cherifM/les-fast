@@ -13,15 +13,23 @@ Small domain 128×96×48 = 589,824 cells, batched submits synced every
 30 steps, no rendering. Effective bandwidth uses f read + f write +
 macro write bytes/cell-step (D3Q27: 232 B, D3Q19: 168 B).
 
-| Solver | Steps | Time | MLUPS | Effective BW |
-|---|---:|---:|---:|---:|
-| D3Q27 TRT (current) | 600 | 2.00 s | 177 | 41 GB/s |
-| D3Q19 BGK (current) | 600 | 1.04 s | 340 | 57 GB/s |
-| D3Q27 TRT (per-call table arrays, before) | 300 | 21.96 s | 8.1 | 1.9 GB/s |
+| Solver | GPU | Steps | Time | MLUPS | Effective BW |
+|---|---|---:|---:|---:|---:|
+| D3Q27 TRT (current) | AMD iGPU (RADV) | 600 | 1.73 s | 205 | 48 GB/s |
+| D3Q27 TRT (current) | RTX 3060 Laptop | 600 | 1.45 s | 244 | 57 GB/s |
+| D3Q19 BGK (current) | AMD iGPU (RADV) | 600 | 1.10 s | 321 | 54 GB/s |
+| D3Q19 BGK (current) | RTX 3060 Laptop | 600 | 0.87 s | 405 | 68 GB/s |
+| D3Q27 TRT (per-call table arrays, before) | AMD iGPU | 300 | 21.96 s | 8.1 | 1.9 GB/s |
 
-The 19× D3Q27 gap was per-call WGSL `array<...>()` table construction in
-`cxi()`/`cyi()`/… (hundreds of calls per cell); global `const` tables
-fixed it. See `docs/PERFORMANCE.md` for methodology and roofline notes.
+Near-identical throughput on both GPUs indicates the kernels are
+compute/latency-bound (actuator loops, equilibrium/Guo algebra), not
+DRAM-bound. Optimisations applied since the first measurement (all
+algebraically exact): global-const velocity tables (19× on D3Q27),
+Π from raw second moments (no per-population equilibrium evals),
+single-exp actuator kernel with early-out, redundant normalizes
+removed, direct TRT ±-mode equilibrium/Guo formulas. MLUPS gained a
+further ~15% on RADV and ~18% on RTX from the last three.
+See `docs/PERFORMANCE.md` for methodology and roofline notes.
 
 ## 2. Kernel accuracy vs float64 CPU reference
 

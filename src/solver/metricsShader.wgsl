@@ -61,10 +61,14 @@ fn compute_metrics(@builtin(global_invocation_id) gid: vec3<u32>) {
   let uDp = max(uD, 0.0);
   let A   = 3.14159 * t.radius * t.radius;
   let cp  = t.ct * 0.70;           // approximate: Cp ≈ Ct*(1-a), a≈0.3
+  // Thrust consistent with the applied actuator force: solver uses
+  // Ct' = Ct/(1-a)^2 against disc velocity (Shapiro), so report that here.
+  let aInd = 0.5 * (1.0 - sqrt(max(1.0 - t.ct, 0.0)));
+  let ctPrime = t.ct / max((1.0 - aInd) * (1.0 - aInd), 0.01);
   metricsOut[ti] = Metrics(
     uD,
     0.5 * cp * A * uDp * uDp * uDp,   // power  [lattice units³]
-    0.5 * t.ct * A * uDp * uDp,       // thrust [lattice units²]
+    0.5 * ctPrime * A * uDp * uDp,    // thrust [lattice units²] (applied)
     f32(count)
   );
 }

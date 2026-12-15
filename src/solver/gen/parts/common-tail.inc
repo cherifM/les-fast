@@ -144,10 +144,9 @@ fn actuatorForce(pos: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
         let axial = dot(rel, discNorm);
         let rPerp = length(rel - axial * discNorm);  // distance from segment in disc plane
 
-        let kA = exp(-(axial*axial) / (2.0*sigA*sigA));
-        let kR = exp(-(rPerp*rPerp) / (2.0*sigEps*sigEps));
-        let kernel = kA * kR;
-        if (kernel < 0.001) { continue; }
+        let q2 = (axial*axial) / (2.0*sigA*sigA) + (rPerp*rPerp) / (2.0*sigEps*sigEps);
+        if (q2 > 7.0) { continue; }   // exp(-7) < 0.001: same cutoff, one exp
+        let kernel = exp(-q2);
 
         // Prandtl tip-loss factor: reduces force near blade tip
         let F   = 3.0 * (1.0 - frac) / max(2.0 * frac * frac, 0.001);
@@ -165,9 +164,11 @@ fn actuatorForce(pos: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
         let gaussN = 15.7496 * sigA * sigEps * sigEps;   // (2π)^1.5 σA σE²
         let fAxial = -params.wakeStrength * fSeg * kernel / gaussN;
 
-        // Tangential (torque) force: adds wake rotation for helical tip vortices
-        let bladeRadDir = normalize(cos(angle)*tangent1 + sin(angle)*tangent2);
-        let tangDir     = normalize(cross(discNorm, bladeRadDir));
+        // Tangential (torque) force: adds wake rotation for helical tip vortices.
+        // No normalize(): tangent1⊥tangent2 (both unit) ⇒ bladeRadDir is unit,
+        // and cross of two perpendicular unit vectors is already unit.
+        let bladeRadDir = cos(angle)*tangent1 + sin(angle)*tangent2;
+        let tangDir     = cross(discNorm, bladeRadDir);
         let fTang       = fAxial * 0.08 * (rSeg / max(tb.radius, 1.0));
 
         force += fAxial * discNorm + fTang * tangDir;
@@ -180,13 +181,12 @@ fn actuatorForce(pos: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
 // One population streamed into cell (gx,gy,gz) this step — the single
 // implementation of the direction-aware pull BCs, shared by the main loop
 // and by strain estimation. (gx,gy,gz) must be an in-domain cell.
-fn streamedPop(q: u32, gx: i32, gy: i32, gz: i32) -> f32 {
+fn streamedPop(q: u32, gx: i32, gy: i32, gz: i32, wv: vec3<f32>) -> f32 {
   let nx = i32(params.nx); let ny = i32(params.ny); let nz = i32(params.nz);
   let sx = gx - cxi(q);
   let sy = gy - cyi(q);
   let sz = gz - czi(q);
-  let wv = windVector();
-  let flowX = abs(wv.x) >= abs(wv.y);
+  let flowX = abs(wv.x) >= abs(wv.y);   // wv hoisted by caller (no per-pop sin/cos)
   let izC = u32(clamp(gz, 0, nz - 1));
 
   if (sz < 0) {

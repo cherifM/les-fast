@@ -191,10 +191,9 @@ fn actuatorForce(pos: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
         let axial = dot(rel, discNorm);
         let rPerp = length(rel - axial * discNorm);  // distance from segment in disc plane
 
-        let kA = exp(-(axial*axial) / (2.0*sigA*sigA));
-        let kR = exp(-(rPerp*rPerp) / (2.0*sigEps*sigEps));
-        let kernel = kA * kR;
-        if (kernel < 0.001) { continue; }
+        let q2 = (axial*axial) / (2.0*sigA*sigA) + (rPerp*rPerp) / (2.0*sigEps*sigEps);
+        if (q2 > 7.0) { continue; }   // exp(-7) < 0.001: same cutoff, one exp
+        let kernel = exp(-q2);
 
         // Prandtl tip-loss factor: reduces force near blade tip
         let F   = 3.0 * (1.0 - frac) / max(2.0 * frac * frac, 0.001);
@@ -212,9 +211,11 @@ fn actuatorForce(pos: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
         let gaussN = 15.7496 * sigA * sigEps * sigEps;   // (2π)^1.5 σA σE²
         let fAxial = -params.wakeStrength * fSeg * kernel / gaussN;
 
-        // Tangential (torque) force: adds wake rotation for helical tip vortices
-        let bladeRadDir = normalize(cos(angle)*tangent1 + sin(angle)*tangent2);
-        let tangDir     = normalize(cross(discNorm, bladeRadDir));
+        // Tangential (torque) force: adds wake rotation for helical tip vortices.
+        // No normalize(): tangent1⊥tangent2 (both unit) ⇒ bladeRadDir is unit,
+        // and cross of two perpendicular unit vectors is already unit.
+        let bladeRadDir = cos(angle)*tangent1 + sin(angle)*tangent2;
+        let tangDir     = cross(discNorm, bladeRadDir);
         let fTang       = fAxial * 0.08 * (rSeg / max(tb.radius, 1.0));
 
         force += fAxial * discNorm + fTang * tangDir;
@@ -227,13 +228,12 @@ fn actuatorForce(pos: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
 // One population streamed into cell (gx,gy,gz) this step — the single
 // implementation of the direction-aware pull BCs, shared by the main loop
 // and by strain estimation. (gx,gy,gz) must be an in-domain cell.
-fn streamedPop(q: u32, gx: i32, gy: i32, gz: i32) -> f32 {
+fn streamedPop(q: u32, gx: i32, gy: i32, gz: i32, wv: vec3<f32>) -> f32 {
   let nx = i32(params.nx); let ny = i32(params.ny); let nz = i32(params.nz);
   let sx = gx - cxi(q);
   let sy = gy - cyi(q);
   let sz = gz - czi(q);
-  let wv = windVector();
-  let flowX = abs(wv.x) >= abs(wv.y);
+  let flowX = abs(wv.x) >= abs(wv.y);   // wv hoisted by caller (no per-pop sin/cos)
   let izC = u32(clamp(gz, 0, nz - 1));
 
   if (sz < 0) {
@@ -397,8 +397,9 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // ── Pull streaming (BCs in streamedPop, common-tail) ─────────
   var f: array<f32, 19>;
+  let wvMain = windVector();   // hoisted: streamedPop must not recompute sin/cos per population
   for (var q = 0u; q < Q; q++) {
-    f[q] = streamedPop(q, i32(gid.x), i32(gid.y), i32(gid.z));
+    f[q] = streamedPop(q, i32(gid.x), i32(gid.y), i32(gid.z), wvMain);
   }
 
   // ── Macroscopic variables (pre-force) ─────────────────────────
@@ -417,19 +418,26 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   let Fvec     = actuatorForce(pos, u) + coriolis + extraForces(gid, u);
   let uHalf    = u + Fvec * (0.5 * params.dt / rho);   // half-force velocity
 
-  // Hou non-equilibrium strain: Pi from streamed f vs feq(rho, u)
+  // Hou non-equilibrium strain: Pi = Σf·cc − ρ(cs²I + uuᵀ) (analytic
+  // equilibrium second moment — no per-population feq evaluations)
   var pxx = 0.0; var pyy = 0.0; var pzz = 0.0;
   var pxy = 0.0; var pxz = 0.0; var pyz = 0.0;
   for (var q = 0u; q < Q; q++) {
-    let fnEq = f[q] - equilibrium(q, rho, u);
+    let fq = f[q];
     let cv = vec3<f32>(f32(cxi(q)), f32(cyi(q)), f32(czi(q)));
-    pxx += fnEq * cv.x * cv.x;
-    pyy += fnEq * cv.y * cv.y;
-    pzz += fnEq * cv.z * cv.z;
-    pxy += fnEq * cv.x * cv.y;
-    pxz += fnEq * cv.x * cv.z;
-    pyz += fnEq * cv.y * cv.z;
+    pxx += fq * cv.x * cv.x;
+    pyy += fq * cv.y * cv.y;
+    pzz += fq * cv.z * cv.z;
+    pxy += fq * cv.x * cv.y;
+    pxz += fq * cv.x * cv.z;
+    pyz += fq * cv.y * cv.z;
   }
+  pxx -= rho * (1.0 / 3.0 + u.x * u.x);
+  pyy -= rho * (1.0 / 3.0 + u.y * u.y);
+  pzz -= rho * (1.0 / 3.0 + u.z * u.z);
+  pxy -= rho * u.x * u.y;
+  pxz -= rho * u.x * u.z;
+  pyz -= rho * u.y * u.z;
   let pi2 = pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz);
   // ── Smagorinsky SGS (Hou) ────────────────────────────────────
   let tau   = clamp(tauFromPi2(pi2, rho), 0.60, 1.96);

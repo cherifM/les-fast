@@ -114,6 +114,81 @@ velocity rises ~+20% by +100 cells. Two contributors:
 A production-grade TI validation needs ≥15,000-step averaging windows.
 The laminar (TI=0) table above remains the cleanest comparison.
 
+## Taylor–Green vortex check (short-time)
+
+Classic TG initial field (U₀ = 0.05 lattice, one wavelength per box,
+τ = 0.60, Cs = 0), centre-box measurements vs analytic decay
+exp(−νk²t) with ν = (τ−½)/3 (D3Q27):
+
+| N (cells/λ) | KE ratio @20 steps (sim/analytic) | L2 vel. error @20 steps |
+|---:|---:|---:|
+| 24 | 1.054 | 1.56×10⁻³ |
+| 32 | 0.996 | 1.20×10⁻³ |
+| 48 | 0.984 | 0.71×10⁻³ |
+
+(D3Q19 at N=32: KE ratio 0.992, L2 1.18×10⁻³ — consistent.)
+The energy decay rate matches the analytic ν within ~2% at N=48, and
+the short-time error decreases with resolution (observed rate ≈1.1–1.3
+over this range, dominated by the initial acoustic transient from
+equilibrium initialisation rather than asymptotic truncation error).
+This is a smoke-grade TG check, not a formal order-of-accuracy study
+(that needs longer runs and non-equilibrium-corrected initialisation).
+
+## Actuator-disc momentum check
+
+Single turbine (R=6, Ct=0.78), 1500 steps, TI=0, wakeStrength=1:
+
+| Quantity | Measured | Theory |
+|---|---:|---:|
+| Disc-avg velocity U_d (metrics shader) | 0.0835 | — |
+| Upstream velocity (13 cells ahead) | 0.0993 | U₀ = 0.100 |
+| Induction a = 1 − U_d/U_up | 0.159 | 0.265 (from Ct) |
+| Metrics thrust | 0.5698 | ½·Ct′·A·U_d² = 0.5698 ✓ |
+
+Metrics thrust matches the applied actuator force by construction
+(Ct′ formulation on both sides), which validates the disc sampling.
+The measured induction (0.16) is below momentum theory (0.265):
+the ALM disc velocity here is sampled across a Gaussian-spread,
+viscous (ν=0.033) rotor on a coarse grid, so momentum-theory numbers
+are only approximate guidance.
+
+## Grid convergence (wake centreline deficit, TI=0, 1500 steps)
+
+| Downstream | Small R=6 | Medium R=9 | Large R=12 | Gaussian |
+|---:|---:|---:|---:|---:|
+| 0.8D | 0.348 | 0.386 | 0.481 | 0.432 |
+| 1.7D | 0.254 | 0.299 | 0.416 | 0.286 |
+| 2.5D | 0.189 | 0.226 | 0.332 | 0.207 |
+| 3.3D | 0.147 | 0.172 | 0.275 | 0.158 |
+| 5.0D | 0.097 | 0.104 | 0.171 | 0.101 |
+| 6.7D | 0.064 | 0.057 | 0.042 | 0.071 |
+| 8.3D | 0.018 | −0.002 | 0.017 | 0.052 |
+
+Refinement strengthens the near wake monotonically (less numerical
+diffusion → deeper deficit, overshooting Gaussian at Large), while the
+far wake recovers faster than Gaussian at every resolution. Convergence
+toward the analytical model is therefore non-monotone; Medium is the
+closest overall. Treat Gaussian comparisons as an envelope, per
+ideas.md's FLORIS-as-sanity-layer guidance.
+
+## Acoustic pulse / outlet reflection
+
+Gaussian density pulse (σ=3 cells, +5%) in uniform 0.1 lattice flow,
+96×64×32 box, 400 steps, sponge outlet active. Upstream probe
+(16 cells west of pulse centre):
+
+| Quantity | Value |
+|---|---:|
+| Incident amplitude at probe | 0.0343 |
+| Reflected amplitude at probe (t>200 steps) | 0.0187 |
+| Apparent reflection (incl. spreading/damping) | ≈0.55 |
+
+Energy (Σ(ρ−1)²) decays 131 → 11 over 400 steps as the pulse exits.
+The apparent coefficient includes geometric spreading and viscous
+damping over the longer reflected path, so it overestimates the bare
+boundary reflection; a convective outlet remains future work if a
+cleaner coefficient is needed.
+
 ## How to reproduce
 
 The measurement used a throwaway harness page driving `lbmD3Q27.wgsl`

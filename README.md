@@ -253,10 +253,10 @@ see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for methodology and stability dat
 
 **Solver throughput** (Small domain, 589,824 cells, solver-only):
 
-| Solver | MLUPS | Effective bandwidth |
+| Solver | AMD iGPU (RADV) | RTX 3060 Laptop |
 |---|---:|---:|
-| D3Q27 TRT | 177 | 41 GB/s |
-| D3Q19 BGK | 340 | 57 GB/s |
+| D3Q27 TRT | 205 MLUPS (48 GB/s) | 244 MLUPS (57 GB/s) |
+| D3Q19 BGK | 321 MLUPS (54 GB/s) | 405 MLUPS (68 GB/s) |
 
 **Kernel accuracy** (GPU f32 vs float64 CPU reference, D3Q19 interior, 8 steps):
 max abs error **1.2×10⁻⁶** over 960 cells.

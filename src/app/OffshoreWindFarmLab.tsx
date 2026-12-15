@@ -1151,7 +1151,15 @@ export default function OffshoreWindFarmLab() {
         setGpuError('No WebGPU adapter found.');
         return;
       }
-      const device = await adapter.requestDevice();
+      // Request the adapter's maximum buffer limits: the default
+      // maxStorageBufferBindingSize (128 MB) is too small for Medium/Large
+      // D3Q27 distribution buffers (170/354 MB per buffer).
+      const device = await adapter.requestDevice({
+        requiredLimits: {
+          maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+          maxBufferSize: adapter.limits.maxBufferSize,
+        },
+      });
       if (cancelled) {
         try {
           device.destroy();
