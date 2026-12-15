@@ -80,15 +80,15 @@ plan awaits user approval before any branch is created.
       used by both solvers; Gaussian model, k≈0.04). Unit tests: zero deficit
       upstream of every turbine, peak at wake centreline, superposition cap.
       Gate: time-to-steady ↓ vs branch 0; steady values unchanged (gate 2).
-- [ ] **2a. `exp/divfree-init`**: mirror the WGSL curl (`turbFluc` at t=0)
+- [x] **2a. `exp/divfree-init`** — REJECTED in branch 0 harness (no measurable benefit): mirror the WGSL curl (`turbFluc` at t=0)
       in the TS init perturbations so the initial field is divergence-free.
       Cheap; likely part of the acoustic shock actually comes from here.
-- [ ] **2b. `exp/consistent-pressure`** (test honestly, may be a small win):
+- [x] **2b. `exp/consistent-pressure`** — REJECTED in branch 0 harness (4× worse ρ ringing):
       ρ_init from Bernoulli of the initial field,
       `ρ ≈ 1 − |u|²/(2cs²)`, vs ρ=1. Note at u_lat=0.1 this is only ~1.5%
       and the ABL is sheared/turbulent, not irrotational — measure initial
       density-ringing amplitude in the harness; keep only if it clearly drops.
-- [ ] **3. `exp/bulk-viscosity`** (D3Q27 first): decouple the trace/bulk mode
+- [x] **3. `exp/bulk-viscosity`** — MERGED (ω_b=0.7 default + density anchor): decouple the trace/bulk mode
       from shear (separate τ_bulk < τ_shear → higher bulk viscosity) instead
       of Λ-slaved ω−. Sweep τ_bulk; measure acoustic-pulse decay (`pulse.html`)
       AND Taylor–Green decay + disc momentum (bulk must not damp physical
@@ -96,12 +96,12 @@ plan awaits user approval before any branch is created.
       D3Q27 proves the win. Separate sub-branch `exp/outlet-sponge`: sweep
       downstream sponge strength/width and outlet treatment; pulse-reflection
       vs last-turbine wake damping tradeoff.
-- [ ] **4. `exp/grid-sequencing`**: spin up on Small preset, transfer to
+- [x] **4. `exp/grid-sequencing`** — REJECTED (650 vs 550 equiv steps):: spin up on Small preset, transfer to
       Medium/Large (first via macro→equilibrium reconstruction; full-f
       interpolation only if the cheap version proves insufficient). Gate:
       total wall-time to steady (coarse + transfer + fine) < fine-only.
       Plumbing lives in `startSim`/restart path.
-- [ ] **5. `exp/higher-ma`** (expected: reject under robustness rule):
+- [x] **5. `exp/higher-ma`** — REJECTED at accuracy gate (−3.7% @0.18):
       regularised/TRT at u_lat 0.15+ with Ma² error quantified vs baseline.
       Precedent: RR-BGK at τ₀=0.52/0.56 diverged at 18 m/s and was reverted.
       Only resurrects if branches 1–3 + TRT stability margins prove it safe
@@ -167,3 +167,27 @@ non-equilibrium/TI structure and the coarse wake deficit is too shallow
 cutting TI=0 settle to ~100 steps, sequencing cannot pay for its transfer.
 Full-f interpolation would cost more plumbing for the same physics limit.
 No repo code merged.
+
+## Branch 5 results — `exp/higher-ma-probe` (REJECTED at accuracy gate)
+Current solvers (TRT + bulk fix) are stable at u_lat 0.15/0.18/0.20 (TI=0.08,
+3000 steps, no NaN) — good robustness news at/above the 20 m/s UI max.
+But normalised power P/U³ drifts −0.5% (0.15), −3.7% (0.18), −6.3% (0.20)
+vs the 0.10 baseline (D3Q19 similar): compressibility error exceeds the
+~2% accuracy gate well before any step-count saving matters, and changing
+PHYS_TO_LAT would invalidate every calibration in docs/VALIDATION.md.
+No remapping merged. (Precursor ABL branch 6 remains deferred per plan —
+largest infra, conflicts with direction-aware BCs; multi-level AMR branch 7
+remains rejected — kernel rewrite risk. Both recorded, no branches created.)
+
+## Review — branch experiment programme (2026-12-15)
+Merged to main: smart wake-deficit init (settle 600→100 steps TI=0, steady
+power within 0.02%), MRT bulk-mode replacement ω_b=0.7 (pulse reflection
+.554→.359 combined with inlet anchor, TG decay identical), and the
+fixed-density inflow anchor fixing a pre-existing linear density drift
+(+4.15%/10k steps → mean ρ=1.0002 @6000). Rejected with data: div-free init
+(no effect), Bernoulli ρ init (4× ringing), τ− decoupling (bulk mode is
+even-parity in TRT), stronger sponge (+0.8% power shift, self-reflection),
+grid sequencing (no win over wake-init), higher-Ma remapping (−3.7% @0.18).
+Deferred: precursor ABL; rejected outright: multi-level AMR (rewrite risk).
+All gates per branch: 43 unit tests, tsc, eslint, build, shader sync,
+TG/disc/pulse/transient harness spot-checks on the real GPU.
