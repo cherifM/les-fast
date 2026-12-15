@@ -22,6 +22,9 @@ struct Params {
   stabilityL: f32,   // Monin-Obukhov length (lattice cells): >0 stable, <0 unstable, 0 neutral
   hubHeight:  f32,   // hub/reference height in cells for the log-law profile
   geoForce:   f32,   // geostrophic pressure-gradient accel. along mean wind (lattice)
+  bulkOmega:  f32,   // target bulk-mode relaxation ω_b (0 = baseline ω+; lower = higher bulk viscosity)
+  spongeDown: f32,   // downstream sponge gain (default 0.03)
+  spongeTop:  f32,   // top damping-layer gain (default 0.02)
 };
 struct Turbine {
   x: f32, y: f32, z: f32, radius: f32,
@@ -384,7 +387,12 @@ fn inflowPop(q: u32, interiorCell: u32, uInf: vec3<f32>) -> f32 {
                + 2.0 * (ci.x * ci.y * pxy + ci.x * ci.z * pxz + ci.y * ci.z * pyz);
   // 1/(2 cs^4) = 4.5 for cs^2 = 1/3; projection has zero mass/momentum.
   let proj = weight(q) * 4.5 * contract;
-  return equilibrium(q, rhoI, uInf) + proj;
+  // Density level anchored at rho=1 (not extrapolated rhoI): with rhoI the
+  // global density level is a free integrator mode and drifts linearly
+  // (+4%/10k steps measured) whenever inflow/outflow mass fluxes differ by
+  // a fixed fraction. Fixed inlet density bounds the level (flux imbalance
+  // then equilibrates); proj above is massless so conservation is intact.
+  return equilibrium(q, 1.0, uInf) + proj;
 }
 
 // ── Extra body forces: geostrophic + wall stress + sponge ───────
@@ -435,14 +443,14 @@ fn extraForces(gid: vec3<u32>, u: vec3<f32>) -> vec3<f32> {
   let topStart = nzF * 0.8;
   if (f32(gid.z) > topStart) {
     let sf = (f32(gid.z) - topStart) / max(nzF - topStart, 1.0);
-    F += (-0.02 * sf * sf) * (u - uTarget);
+    F += (-params.spongeTop * sf * sf) * (u - uTarget);
   }
   let proj = f32(gid.x) * wv.x + f32(gid.y) * wv.y;
   let L = params.nx * abs(wv.x) + params.ny * abs(wv.y);
   let start = L * 0.85;
   if (proj > start) {
     let sf = (proj - start) / max(L - start, 1.0);
-    F += (-0.03 * sf * sf) * (u - uTarget);
+    F += (-params.spongeDown * sf * sf) * (u - uTarget);
   }
   return F;
 }
@@ -512,6 +520,10 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   //   feS = w·rho·(1 + 4.5cu² − 1.5u²),  feA = w·rho·3cu
   //   gS  = w·(−3u·F + 9(c·u)(c·F)),     gA  = w·3(c·F)
   let uuHalf = dot(uHalf, uHalf);
+  let trPi = pxx + pyy + pzz;
+  // bulkOmega = target TOTAL bulk-mode relaxation rate ω_b (0 = baseline ω+).
+  // Correction replaces the ω+ part on the trace mode only: +(ω+−ω_b)·f_bulk.
+  let bulkCoeff = select(0.0, omegaP - clamp(params.bulkOmega, 0.55, 1.9), params.bulkOmega > 0.01);
   for (var q = 0u; q < Q; q++) {
     let qi    = oppositeDir(q);
     let ci    = vec3<f32>(f32(cxi(q)), f32(cyi(q)), f32(czi(q)));
@@ -523,11 +535,15 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fA    = (f[q] - f[qi]) * 0.5;
     let gS    = wq * (-3.0 * dot(u, Fvec) + 9.0 * dot(ci, u) * dot(ci, Fvec));
     let gA    = wq * 3.0 * dot(ci, Fvec);
+    // Extra bulk-mode relaxation (MRT-style): Hermite trace projection of the
+    // non-equilibrium stress, mass/momentum-conserving, targets only the
+    // acoustic (trace) mode — shear modes governed by omegaP are untouched.
     fOut[fIdx(cell, q)] = f[q]
       - omegaP * (fS - feS)
       - omegaM * (fA - feA)
       + (1.0 - omegaP * 0.5) * gS
-      + (1.0 - omegaM * 0.5) * gA;
+      + (1.0 - omegaM * 0.5) * gA
+      + bulkCoeff * 1.5 * wq * (dot(ci, ci) - 1.0) * trPi;
   }
 
   fluidMacro[cell] = vec4<f32>(rho, uHalf.x, uHalf.y, uHalf.z);

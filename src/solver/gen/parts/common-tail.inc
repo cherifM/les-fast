@@ -303,7 +303,12 @@ fn inflowPop(q: u32, interiorCell: u32, uInf: vec3<f32>) -> f32 {
                + 2.0 * (ci.x * ci.y * pxy + ci.x * ci.z * pxz + ci.y * ci.z * pyz);
   // 1/(2 cs^4) = 4.5 for cs^2 = 1/3; projection has zero mass/momentum.
   let proj = weight(q) * 4.5 * contract;
-  return equilibrium(q, rhoI, uInf) + proj;
+  // Density level anchored at rho=1 (not extrapolated rhoI): with rhoI the
+  // global density level is a free integrator mode and drifts linearly
+  // (+4%/10k steps measured) whenever inflow/outflow mass fluxes differ by
+  // a fixed fraction. Fixed inlet density bounds the level (flux imbalance
+  // then equilibrates); proj above is massless so conservation is intact.
+  return equilibrium(q, 1.0, uInf) + proj;
 }
 
 // ── Extra body forces: geostrophic + wall stress + sponge ───────
@@ -354,14 +359,14 @@ fn extraForces(gid: vec3<u32>, u: vec3<f32>) -> vec3<f32> {
   let topStart = nzF * 0.8;
   if (f32(gid.z) > topStart) {
     let sf = (f32(gid.z) - topStart) / max(nzF - topStart, 1.0);
-    F += (-0.02 * sf * sf) * (u - uTarget);
+    F += (-params.spongeTop * sf * sf) * (u - uTarget);
   }
   let proj = f32(gid.x) * wv.x + f32(gid.y) * wv.y;
   let L = params.nx * abs(wv.x) + params.ny * abs(wv.y);
   let start = L * 0.85;
   if (proj > start) {
     let sf = (proj - start) / max(L - start, 1.0);
-    F += (-0.03 * sf * sf) * (u - uTarget);
+    F += (-params.spongeDown * sf * sf) * (u - uTarget);
   }
   return F;
 }

@@ -133,3 +133,27 @@ final-500-step mean power).
 - Decisions: branch 2a (div-free init) REJECTED as standalone (no measured
   benefit); branch 2b (Bernoulli ρ) REJECTED (4× acoustic ringing). Branch 1
   (wake init) proceeds to repo implementation.
+
+## Branch 3 results — `exp/bulk-viscosity` (MERGED)
+- τ− override (Λ decoupling): NO effect on acoustic pulse (R .554→.551) —
+  in TRT the trace/bulk mode is even-parity, relaxed by ω⁺; τ− controls
+  odd/ghost modes only. Rejected as designed; replaced by MRT-style bulk
+  replacement: extra term ±(ω⁺−ω_b)·f_bulk(neq) with Hermite trace
+  projection `1.5·w_q·(|c_q|²−1)·trΠ` (mass/momentum conserving).
+  Additive form (+ω_b on top) is unstable (ω⁺+0.6>2 → R=1.46, 0.9 diverges);
+  replacement form ω_b=0.7 stable: pulse R .554→.510 alone, TG KE ratio
+  identical (0.9836 @N48 D3Q27, 0.9827 D3Q19), farm steady power −0.02%,
+  early ρRMS −8% (TI=0.08). Adopted as default `bulkOmega=0.7` (both solvers).
+- Sponge gain sweep: 0.06 marginally better pulse (R .530) but shifts farm
+  power +0.8% (last turbine row sits at sponge edge) — rejected, kept 0.03;
+  0.12/0.2 self-reflect (R .67/.70).
+- BUG FOUND + FIXED (pre-existing on main): global density level drifts
+  linearly, unsaturated (+1.24% @3000, +4.15% @10000 steps, TI=0 and TI=0.08)
+  because inflowPop extrapolated interior ρ (free integrator mode).
+  Fix: inflow equilibrium anchored at ρ=1 (proj term unchanged, massless).
+  Result: mean ρ = 1.0002 @6000 steps; pulse R improves further to .359
+  (with ω_b=0.7; inlet absorbs instead of re-radiating); TI=0 steady power
+  −1.9% vs drifting baseline (baseline power itself crept +1.3%/10k steps —
+  anchored value is the well-defined incompressible limit).
+- New SolverParams: bulkOmega (default 0.7), spongeDown/spongeTop (defaults
+  = previous constants). Metrics binding unchanged (72-byte view).
