@@ -183,8 +183,10 @@ Monin-Obukhov stability correction (Businger-Dyer):
 | Preset | Cells | ~Physical | VRAM |
 |--------|-------|-----------|------|
 | Small  | 128×96×48   | 1.3×1.0×0.5 km | ~150 MB |
-| Medium | 192×128×64  | 1.9×1.3×0.65 km | ~350 MB |
-| Large  | 256×160×80  | 2.6×1.6×0.8 km | ~650 MB |
+| Medium | 192×128×64  | 1.9×1.3×0.65 km | ~370 MB |
+| Large  | 256×160×80  | 2.6×1.6×0.8 km | ~770 MB |
+
+(D3Q19 uses ~30% less than the D3Q27 figures above.)
 
 Physical scale assumes dx ≈ 10 m (rotor diameter ≈ 120 m for Small preset).
 
