@@ -127,10 +127,16 @@ export class ParticleSystem {
    * the shader), so streaklines stay locked to the simulated flow time
    * regardless of frame rate / adaptive steps-per-frame.
    */
-  dispatch(enc: GPUCommandEncoder, dtSteps = 1, uRefLat?: number) {
+  dispatch(
+    enc: GPUCommandEncoder, dtSteps = 1, uRefLat?: number,
+    tsEnd?: { querySet: GPUQuerySet; endIndex: number },
+  ) {
     if (uRefLat !== undefined) this.uRef = uRefLat;
     this._uploadParams(dtSteps);
-    const pass = enc.beginComputePass({ label: 'advect-particles' });
+    const pass = enc.beginComputePass({
+      label: 'advect-particles',
+      ...(tsEnd ? { timestampWrites: { querySet: tsEnd.querySet, endOfPassWriteIndex: tsEnd.endIndex } } : {}),
+    });
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.bindGroup);
     pass.dispatchWorkgroups(Math.ceil(N_PAR / 8));

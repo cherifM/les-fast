@@ -2,7 +2,7 @@ import React, {
   useCallback, useEffect, useRef, useState,
 } from 'react';
 
-import { LbmD3Q19Solver, PHYS_TO_LAT, type Turbine, type SolverParams } from '../solver/lbmD3Q19';
+import { LbmD3Q19Solver, PHYS_TO_LAT, type Turbine, type SolverParams, type StepTimestamps } from '../solver/lbmD3Q19';
 import { LbmD3Q27Solver }  from '../solver/lbmD3Q27';
 import { SolverMetrics, type TurbineMetrics } from '../solver/SolverMetrics';
 import { Renderer3D }      from '../render/renderer3D';
@@ -16,6 +16,8 @@ import ReportExporter      from '../components/ReportExporter';
 import Era5Importer        from '../components/Era5Importer';
 import TurbineLayoutEditor from '../components/TurbineLayoutEditor';
 import DirectionSweep, { type SweepResult } from '../components/DirectionSweep';
+import SpeedSweepPanel from '../components/SpeedSweepPanel';
+import { Slider, Section } from '../components/ui';
 import type { WindRecord } from '../components/WindRose';
 
 // ── Turbine layout — scaled from domain size ────────────────────────────────
@@ -36,8 +38,9 @@ const METRICS_EVERY = 30;   // dispatch metrics every N simulation steps
 
 // Common interface for both solver types (duck-typed)
 type AnyLbmSolver = {
-  step:           (enc: GPUCommandEncoder) => void;
+  step:           (enc: GPUCommandEncoder, ts?: StepTimestamps) => void;
   updateParams:   (p: Partial<SolverParams>) => void;
+  updateTurbineYaw: (index: number, yawDeg: number) => void;
   destroy:        () => void;
   macro:          GPUBuffer;
   turbineBuffer:  GPUBuffer;
@@ -47,34 +50,40 @@ type AnyLbmSolver = {
   time:           number;
 };
 
-// ── UI helpers ───────────────────────────────────────────────────────────────
-type SliderProps = {
-  label:string; value:number; min:number; max:number; step:number;
-  unit?:string; digits?:number; onChange:(v:number)=>void;
+// Slider/Section UI primitives live in ../components/ui
+
+// ── Persisted settings (localStorage) ────────────────────────────────────────
+const STORAGE_KEY = 'les-lab-settings-v1';
+type StoredSettings = {
+  solverType?: string; domainIdx?: number; windSpeedMs?: number; windDir?: number;
+  ti?: number; cs?: number; wakeStrength?: number; yawOffset?: number;
+  coriolisF?: number; roughness?: number; stabilityL?: number;
+  vizMode?: number; showChart?: boolean; gustAmp?: number; gustPeriod?: number;
+  layout?: { domain: { nx: number; ny: number; nz: number }; turbines: Turbine[] } | null;
 };
-function Slider({label,value,min,max,step,unit='',digits=2,onChange}:SliderProps) {
-  return (
-    <div className="mb-3">
-      <div className="flex justify-between text-xs mb-1 text-slate-300">
-        <span>{label}</span>
-        <span className="font-mono text-cyan-300">{value.toFixed(digits)}{unit}</span>
-      </div>
-      <input type="range" min={min} max={max} step={step} value={value}
-        onChange={e=>onChange(Number(e.target.value))} className="w-full" />
-    </div>
-  );
-}
-function Section({title,children}:{title:string;children:React.ReactNode}) {
-  return (
-    <div className="bg-black/50 backdrop-blur rounded-xl p-3 border border-white/10">
-      <h3 className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mb-2">{title}</h3>
-      {children}
-    </div>
-  );
+function readStoredSettings(): StoredSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as StoredSettings;
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+    return {
+      ...parsed,
+      windSpeedMs: num(parsed.windSpeedMs), windDir: num(parsed.windDir),
+      ti: num(parsed.ti), cs: num(parsed.cs), wakeStrength: num(parsed.wakeStrength),
+      yawOffset: num(parsed.yawOffset), coriolisF: num(parsed.coriolisF),
+      roughness: num(parsed.roughness), stabilityL: num(parsed.stabilityL),
+      vizMode: num(parsed.vizMode), gustAmp: num(parsed.gustAmp), gustPeriod: num(parsed.gustPeriod),
+      domainIdx: num(parsed.domainIdx),
+    };
+  } catch { return {}; }
 }
 
 // ── Main component ────────────────────────────────────────────────────────────
 export default function OffshoreWindFarmLab() {
+  const storedRef = useRef<StoredSettings | null>(null);
+  if (storedRef.current === null) storedRef.current = readStoredSettings();
+  const stored = storedRef.current;
   const canvasRef      = useRef<HTMLCanvasElement|null>(null);
   const solverRef      = useRef<AnyLbmSolver|null>(null);
   const metricsRef     = useRef<SolverMetrics|null>(null);
@@ -91,8 +100,8 @@ export default function OffshoreWindFarmLab() {
   const runningRef     = useRef(false);
   const stepsPFRef     = useRef(8);
   const manualSpfRef   = useRef(false);   // true once the user drags the SPF slider
-  const windDirRef     = useRef(270);
-  const windSpdRef     = useRef(10);
+  const windDirRef     = useRef(stored.windDir ?? 270);
+  const windSpdRef     = useRef(stored.windSpeedMs ?? 10);
   const metricsStepRef = useRef(0);
 
   const [ready,    setReady]    = useState(false);
@@ -100,23 +109,37 @@ export default function OffshoreWindFarmLab() {
   const [running,  setRunning]  = useState(false);
   const [fps,      setFps]      = useState(0);
   const [stepCount,setStepCount]= useState(0);
-  const [showChart,setShowChart]= useState(true);
-  const [vizMode,  setVizMode]  = useState(0);   // 0=deficit, 1=vorticity, 2=Q-criterion
+  const [showChart,setShowChart]= useState(stored.showChart ?? true);
+  const [showHelp, setShowHelp] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const mediaChunksRef = useRef<Blob[]>([]);
+  const [vizMode,  setVizMode]  = useState(stored.vizMode ?? 0);   // 0=deficit, 1=vorticity, 2=Q-criterion
 
-  // LBM params (UI state)
-  const [solverType,      setSolverType]      = useState<SolverType>('d3q27-trt');
-  const [domainIdx,       setDomainIdx]       = useState(0);
-  const [windSpeedMs,     setWindSpeedMs]     = useState(10);
-  const [windDir,         setWindDir]         = useState(270);
-  const [ti,              setTi]              = useState(0.08);
-  const [cs,              setCs]              = useState(0.17);
-  const [wakeStrength,    setWakeStrength]    = useState(0.72);
-  const [yawOffset,       setYawOffset]       = useState(0);
+  // LBM params (UI state, persisted to localStorage)
+  const [solverType,      setSolverType]      = useState<SolverType>(
+    stored.solverType === 'd3q19-bgk' ? 'd3q19-bgk' : 'd3q27-trt');
+  const [domainIdx,       setDomainIdx]       = useState(
+    Math.min(Math.max(stored.domainIdx ?? 0, 0), DOMAIN_PRESETS.length - 1));
+  const [windSpeedMs,     setWindSpeedMs]     = useState(stored.windSpeedMs ?? 10);
+  const [windDir,         setWindDir]         = useState(stored.windDir ?? 270);
+  const [ti,              setTi]              = useState(stored.ti ?? 0.08);
+  const [cs,              setCs]              = useState(stored.cs ?? 0.17);
+  const [wakeStrength,    setWakeStrength]    = useState(stored.wakeStrength ?? 0.72);
+  const [yawOffset,       setYawOffset]       = useState(stored.yawOffset ?? 0);
   const [stepsPerFrame,   setStepsPerFrame]   = useState(8);
   // Physics add-ons
-  const [coriolisF,    setCoriolisF]    = useState(0);
-  const [roughness,    setRoughness]    = useState(0.5);
-  const [stabilityL,   setStabilityL]   = useState(0);
+  const [coriolisF,    setCoriolisF]    = useState(stored.coriolisF ?? 0);
+  const [roughness,    setRoughness]    = useState(stored.roughness ?? 0.5);
+  const [stabilityL,   setStabilityL]   = useState(stored.stabilityL ?? 0);
+  // Gusts (time-varying wind speed)
+  const [gustAmp,     setGustAmp]     = useState(stored.gustAmp ?? 0);       // % of mean speed
+  const [gustPeriod,  setGustPeriod]  = useState(stored.gustPeriod ?? 1200); // steps per gust cycle
+  const gustAmpRef    = useRef(stored.gustAmp ?? 0);
+  const gustPeriodRef = useRef(stored.gustPeriod ?? 1200);
+  const gustWasActiveRef = useRef(false);
+  const lastGustFrameRef = useRef(-100);
   // Yaw optimization state
   const [yawOpt,    setYawOpt]    = useState(false);  // enable auto-yaw
   const [showAep,   setShowAep]   = useState(false);
@@ -129,18 +152,35 @@ export default function OffshoreWindFarmLab() {
 
   // Direction sweep state
   type SweepState = {
-    active: boolean; dirs: number[]; currentIdx: number;
+    active: boolean;
+    kind: 'dir' | 'speed';
+    dirs: number[];        // direction sweep values (deg FROM)
+    values: number[];      // speed sweep values (m/s)
+    currentIdx: number;
     totalSteps: number; stepsDone: number;
     powerAccum: number; powerCount: number;
-    results: SweepResult[];
+    results: SweepResult[];   // for speed sweeps, `dir` holds the speed (m/s)
   };
   const sweepRef       = useRef<SweepState | null>(null);
   const lastMetricsRef = useRef<TurbineMetrics[]>([]);
   const [sweepResults,   setSweepResults]   = useState<SweepResult[] | null>(null);
   const [sweepProgress,  setSweepProgress]  = useState(0);
+  const [speedSweepResults, setSpeedSweepResults] = useState<SweepResult[] | null>(null);
+  const [speedSweepProgress, setSpeedSweepProgress] = useState(0);
 
-  // Custom turbine layout (null = use default makeTurbines)
+  // Custom turbine layout (null = use default makeTurbines); restored from
+  // localStorage only when it was saved for the same domain preset.
   const customTurbinesRef = useRef<Turbine[] | null>(null);
+  {
+    const p = DOMAIN_PRESETS[Math.min(Math.max(stored.domainIdx ?? 0, 0), DOMAIN_PRESETS.length - 1)];
+    const lay = stored.layout;
+    if (lay && lay.domain.nx === p.nx && lay.domain.ny === p.ny && lay.domain.nz === p.nz
+        && Array.isArray(lay.turbines) && lay.turbines.length > 0) {
+      customTurbinesRef.current = lay.turbines;
+    }
+  }
+  const solverTypeRef = useRef(solverType);
+  const domainIdxRef  = useRef(domainIdx);
 
   // Metrics state
   const [metricsHistory, setMetricsHistory]  = useState<MetricsSample[]>([]);
@@ -154,6 +194,27 @@ export default function OffshoreWindFarmLab() {
   useEffect(() => { windDirRef.current  = windDir;      }, [windDir]);
   useEffect(() => { windSpdRef.current  = windSpeedMs;  }, [windSpeedMs]);
   useEffect(() => { yawOptRef.current   = yawOpt;       }, [yawOpt]);
+  useEffect(() => { solverTypeRef.current = solverType; }, [solverType]);
+  useEffect(() => { domainIdxRef.current  = domainIdx;  }, [domainIdx]);
+  useEffect(() => { gustAmpRef.current = gustAmp; gustPeriodRef.current = gustPeriod; }, [gustAmp, gustPeriod]);
+
+  // Persist settings + custom layout (debounced)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const preset = DOMAIN_PRESETS[domainIdx];
+        const ct = customTurbinesRef.current;
+        const data: StoredSettings = {
+          solverType, domainIdx, windSpeedMs, windDir, ti, cs, wakeStrength, yawOffset,
+          coriolisF, roughness, stabilityL, vizMode, showChart, gustAmp, gustPeriod,
+          layout: ct ? { domain: { nx: preset.nx, ny: preset.ny, nz: preset.nz }, turbines: ct } : null,
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      } catch { /* storage unavailable/full — ignore */ }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [solverType, domainIdx, windSpeedMs, windDir, ti, cs, wakeStrength, yawOffset,
+      coriolisF, roughness, stabilityL, vizMode, showChart, gustAmp, gustPeriod]);
 
   // ── Teardown: destroy every GPU buffer owned by the current sim ──────────
   const destroySimObjects = useCallback(() => {
@@ -270,7 +331,14 @@ export default function OffshoreWindFarmLab() {
   const frameStateRef = useRef({
     lastFpsTime: 0, fpsFrames: 0, lastFrameMs: 0, adaptCount: 0,
     yawOptStep: 0, yawOptBasePwr: 0, submitPending: false,
+    yawOptTurbine: 0, yawOptDir: 1, yawOptPrevYaw: 0,
+    perfCount: 0, perfPending: false,
   });
+  // GPU timestamp perf HUD (created in mount effect when supported)
+  const perfQuerySetRef = useRef<GPUQuerySet | null>(null);
+  const perfResolveRef  = useRef<GPUBuffer | null>(null);
+  const perfStagingRef  = useRef<GPUBuffer | null>(null);
+  const [perfHud, setPerfHud] = useState<{ solver: number; particles: number; render: number } | null>(null);
   const frame = useCallback(function frame() {
     rafRef.current = requestAnimationFrame(frame);
     const st = frameStateRef.current;
@@ -335,7 +403,34 @@ export default function OffshoreWindFarmLab() {
 
     if (runningRef.current) {
       const spf = stepsPFRef.current;
-      for (let s = 0; s < spf; s++) solver.step(enc);
+
+      // Gusts: sinusoidal wind-speed modulation (paused during speed sweeps,
+      // which own the windSpeed parameter)
+      const swNow = sweepRef.current;
+      if (!(swNow?.active && swNow.kind === 'speed')) {
+        const gAmp = gustAmpRef.current;
+        if (gAmp > 0) {
+          gustWasActiveRef.current = true;
+          if (frameRef.current - lastGustFrameRef.current >= 6) {
+            lastGustFrameRef.current = frameRef.current;
+            const period = Math.max(gustPeriodRef.current, 1);
+            const factor = 1 + (gAmp / 100) * Math.sin(2 * Math.PI * frameRef.current / period);
+            solver.updateParams({ windSpeed: windSpdRef.current * PHYS_TO_LAT * factor });
+          }
+        } else if (gustWasActiveRef.current) {
+          gustWasActiveRef.current = false;
+          solver.updateParams({ windSpeed: windSpdRef.current * PHYS_TO_LAT });
+        }
+      }
+
+      const perfQs = perfQuerySetRef.current;
+      for (let s = 0; s < spf; s++) {
+        solver.step(enc, perfQs ? {
+          querySet: perfQs,
+          ...(s === 0 ? { beginIndex: 0 } : {}),
+          ...(s === spf - 1 ? { endIndex: 1 } : {}),
+        } : undefined);
+      }
       frameRef.current += spf;
 
       // Dispatch metrics every N steps. The async readback MUST start after
@@ -354,39 +449,77 @@ export default function OffshoreWindFarmLab() {
         };
       }
 
-      // ── Direction sweep state machine ─────────────────────────────────
+      // ── Direction/speed sweep state machine ───────────────────────────
       const sw = sweepRef.current;
       if (sw?.active) {
+        const nTotal = sw.kind === 'dir' ? sw.dirs.length : sw.values.length;
+        const valAt = (i: number) => (sw.kind === 'dir' ? sw.dirs[i] : sw.values[i]);
+        const applyVal = (v: number) => {
+          if (sw.kind === 'dir') solver.updateParams({ windDirectionDeg: v });
+          else solver.updateParams({ windSpeed: v * PHYS_TO_LAT });
+        };
         sw.stepsDone += spf;
         if (sw.stepsDone >= sw.totalSteps) {
           const avgPower = sw.powerCount > 0 ? sw.powerAccum / sw.powerCount : 0;
-          sw.results.push({ dir: sw.dirs[sw.currentIdx], power: avgPower });
+          sw.results.push({ dir: valAt(sw.currentIdx), power: avgPower });
           sw.currentIdx++;
           sw.stepsDone  = 0;
           sw.powerAccum = 0;
           sw.powerCount = 0;
-          setSweepProgress(sw.currentIdx / sw.dirs.length);
-          if (sw.currentIdx >= sw.dirs.length) {
+          if (sw.kind === 'dir') setSweepProgress(sw.currentIdx / nTotal);
+          else setSpeedSweepProgress(sw.currentIdx / nTotal);
+          if (sw.currentIdx >= nTotal) {
             sw.active = false;
-            setSweepResults([...sw.results]);
-            solver.updateParams({ windDirectionDeg: windDirRef.current });
+            if (sw.kind === 'dir') setSweepResults([...sw.results]);
+            else setSpeedSweepResults([...sw.results]);
+            if (sw.kind === 'dir') solver.updateParams({ windDirectionDeg: windDirRef.current });
+            else solver.updateParams({ windSpeed: windSpdRef.current * PHYS_TO_LAT });
             sweepRef.current = null;
           } else {
-            solver.updateParams({ windDirectionDeg: sw.dirs[sw.currentIdx] });
+            applyVal(valAt(sw.currentIdx));
           }
         }
       }
 
       // Particle advection locked to accumulated solver time
       const psys = particleRef.current;
-      if (psys) psys.dispatch(enc, spf, windSpdRef.current * PHYS_TO_LAT);
+      if (psys) psys.dispatch(enc, spf, windSpdRef.current * PHYS_TO_LAT,
+        perfQuerySetRef.current ? { querySet: perfQuerySetRef.current, endIndex: 2 } : undefined);
     }
 
     r3d.render(enc, frameRef.current * 0.016, windDirRef.current,
-      windSpdRef.current * PHYS_TO_LAT, vizModeRef.current);
+      windSpdRef.current * PHYS_TO_LAT, vizModeRef.current,
+      perfQuerySetRef.current && runningRef.current
+        ? { querySet: perfQuerySetRef.current, endIndex: 3 } : undefined);
     device.queue.submit([enc.finish()]);
     st.submitPending = true;
     void device.queue.onSubmittedWorkDone().then(() => { st.submitPending = false; });
+
+    // Perf HUD: resolve GPU timestamps every ~30 frames (async, after submit)
+    if (perfQuerySetRef.current && perfResolveRef.current && perfStagingRef.current
+        && !st.perfPending && ++st.perfCount >= 30) {
+      st.perfCount = 0;
+      st.perfPending = true;
+      const qs = perfQuerySetRef.current;
+      const resBuf = perfResolveRef.current;
+      const staging = perfStagingRef.current;
+      const enc2 = device.createCommandEncoder();
+      enc2.resolveQuerySet(qs, 0, 4, resBuf, 0);
+      enc2.copyBufferToBuffer(resBuf, 0, staging, 0, 32);
+      device.queue.submit([enc2.finish()]);
+      staging.mapAsync(GPUMapMode.READ).then(() => {
+        const ts = new BigUint64Array(staging.getMappedRange().slice(0));
+        staging.unmap();
+        st.perfPending = false;
+        const ms = (a: bigint, b: bigint) => (b > a ? Number(b - a) / 1e6 : null);
+        const solverMs = ms(ts[0], ts[1]);
+        const partMs = ms(ts[1], ts[2]);
+        const renderMs = ms(ts[2], ts[3]);
+        if (solverMs !== null && partMs !== null && renderMs !== null) {
+          setPerfHud({ solver: solverMs, particles: partMs, render: renderMs });
+        }
+      }).catch(() => { st.perfPending = false; });
+    }
 
     // Metrics readback AFTER submit (see note at dispatch site above)
     if (pendingMetrics && met) {
@@ -396,26 +529,35 @@ export default function OffshoreWindFarmLab() {
         lastMetricsRef.current = res;
         setMetricsHistory(h => {
           const next = [...h, { step: pm.snap, metrics: res }];
-          return next.length > 500 ? next.slice(next.length - 500) : next;
+          if (next.length <= 500) return next;
+          // Decimate (keep every 2nd sample + last) instead of dropping the
+          // oldest history — long runs keep full-span coverage.
+          const kept = next.filter((_, i) => i % 2 === 0 || i === next.length - 1);
+          return kept;
         });
         const sw = sweepRef.current;
         if (sw?.active && sw === pm.swAtDispatch && sw.currentIdx === pm.idxAtDispatch) {
           sw.powerAccum += res.reduce((s, m) => s + m.power, 0);
           sw.powerCount++;
         }
-        if (yawOptRef.current && res.length > 0) {
+        if (yawOptRef.current && res.length > 0 && solver.turbines.length > 0) {
+          // Per-turbine gradient ascent: trial ±2° yaw on one turbine at a
+          // time (cycling), keep only if farm power improves >1%.
           const farmPwr = res.reduce((s, m) => s + m.power, 0);
           st.yawOptStep++;
+          const idx = st.yawOptTurbine % solver.turbines.length;
           if (st.yawOptStep === 1) {
             st.yawOptBasePwr = farmPwr;
+            st.yawOptPrevYaw = solver.turbines[idx].yawDeg;
+            solver.updateTurbineYaw(idx, st.yawOptPrevYaw + st.yawOptDir * 2);
           } else if (st.yawOptStep >= 3) {
             if (farmPwr < st.yawOptBasePwr * 0.99) {
-              yawSweepDir.current *= -1;
-              solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current * 2 });
+              solver.updateTurbineYaw(idx, st.yawOptPrevYaw);   // revert trial
+              st.yawOptDir *= -1;
             } else {
-              st.yawOptBasePwr = farmPwr;
-              solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current });
+              st.yawOptBasePwr = farmPwr;                        // keep trial yaw
             }
+            st.yawOptTurbine++;
             st.yawOptStep = 0;
           }
         }
@@ -443,6 +585,21 @@ export default function OffshoreWindFarmLab() {
       });
       deviceRef.current = device;
 
+      // Perf HUD timestamp queries (optional feature — absent = HUD hidden)
+      try {
+        if (device.features.has('timestamp-query')) {
+          perfQuerySetRef.current = device.createQuerySet({ type: 'timestamp', count: 4 });
+          perfResolveRef.current = device.createBuffer({
+            label: 'perf-resolve', size: 32,
+            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+          });
+          perfStagingRef.current = device.createBuffer({
+            label: 'perf-staging', size: 32,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+          });
+        }
+      } catch { perfQuerySetRef.current = null; }
+
       const canvas = canvasRef.current;
       if (!canvas) { setGpuError('Canvas not ready.'); return; }
       canvas.width  = (canvas.clientWidth  || window.innerWidth)  * window.devicePixelRatio;
@@ -451,7 +608,7 @@ export default function OffshoreWindFarmLab() {
       ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: 'opaque' });
       ctxRef.current = ctx;
 
-      const ok = await startSim(device, ctx, 'd3q27-trt', 0, {}, genRef.current);
+      const ok = await startSim(device, ctx, solverTypeRef.current, domainIdxRef.current, {}, genRef.current);
       if (cancelled || !ok) return;
       rafRef.current = requestAnimationFrame(frame);
     })().catch(e => { if (!cancelled) setGpuError(String(e)); });
@@ -461,6 +618,10 @@ export default function OffshoreWindFarmLab() {
       genRef.current++;                     // invalidate in-flight async work
       cancelAnimationFrame(rafRef.current);
       destroySimObjects();
+      try { perfQuerySetRef.current?.destroy(); } catch { /* ignore */ }
+      try { perfResolveRef.current?.destroy(); } catch { /* ignore */ }
+      try { perfStagingRef.current?.destroy(); } catch { /* ignore */ }
+      perfQuerySetRef.current = null; perfResolveRef.current = null; perfStagingRef.current = null;
       try { deviceRef.current?.destroy(); } catch { /* already destroyed */ }
       deviceRef.current = null;
       ctxRef.current = null;
@@ -519,11 +680,30 @@ export default function OffshoreWindFarmLab() {
     setSweepResults(null);
     setSweepProgress(0);
     sweepRef.current = {
-      active: true, dirs, currentIdx: 0,
+      active: true, kind: 'dir', dirs, values: [], currentIdx: 0,
       totalSteps: stepsPerDir, stepsDone: 0,
       powerAccum: 0, powerCount: 0, results: [],
     };
     solverRef.current.updateParams({ windDirectionDeg: dirs[0] });
+    return true;
+  }, []);
+
+  // ── Speed sweep start callback (values in m/s) ────────────────────────────
+  const startSpeedSweep = useCallback((
+    nPoints: number, stepsPerPoint: number, minMs: number, maxMs: number,
+  ): boolean => {
+    if (!solverRef.current) return false;
+    const lo = Math.min(minMs, maxMs), hi = Math.max(minMs, maxMs);
+    const values = Array.from({ length: nPoints }, (_, i) =>
+      nPoints === 1 ? lo : lo + (hi - lo) * i / (nPoints - 1));
+    setSpeedSweepResults(null);
+    setSpeedSweepProgress(0);
+    sweepRef.current = {
+      active: true, kind: 'speed', dirs: [], values, currentIdx: 0,
+      totalSteps: stepsPerPoint, stepsDone: 0,
+      powerAccum: 0, powerCount: 0, results: [],
+    };
+    solverRef.current.updateParams({ windSpeed: values[0] * PHYS_TO_LAT });
     return true;
   }, []);
 
@@ -545,21 +725,52 @@ export default function OffshoreWindFarmLab() {
   // Keep particle seeding/speed colour in sync with the wind (reseeds on dir change)
   useEffect(()=>{ particleRef.current?.setWind(windSpeedMs * PHYS_TO_LAT, windDir); }, [windSpeedMs, windDir]);
 
-  // ── Mouse handlers ────────────────────────────────────────────────────────
-  const onMouseDown  = useCallback((e:React.MouseEvent)=>{
-    e.preventDefault(); mouseRef.current={down:true,button:e.button,lastX:e.clientX,lastY:e.clientY};
-  },[]);
-  const onMouseMove  = useCallback((e:React.MouseEvent)=>{
-    const m=mouseRef.current; if(!m.down||!rend3DRef.current) return;
-    const dx=e.clientX-m.lastX; const dy=e.clientY-m.lastY;
-    m.lastX=e.clientX; m.lastY=e.clientY;
-    const cam=rend3DRef.current.camera;
-    if(m.button===0) cam.handleMouseDelta(dx,dy);
-    else if(m.button===2){ const sc=cam.radius*0.0015;
-      for(let k=0;k<3;k++) cam.target[k]-=sc*(dx*cam.right[k]-dy*cam.up[k]);
-      cam._recompute(); }
-  },[]);
-  const onMouseUp    = useCallback(()=>{ mouseRef.current.down=false; },[]);
+  // ── Pointer handlers (mouse + touch + pinch) ──────────────────────────────
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchDistRef = useRef(0);
+  const onPointerDown = useCallback((e: React.PointerEvent) => {
+    e.preventDefault();
+    canvasRef.current?.setPointerCapture?.(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    mouseRef.current = { down: true, button: e.button, lastX: e.clientX, lastY: e.clientY };
+    if (pointersRef.current.size === 2) {
+      const [a, b] = [...pointersRef.current.values()];
+      pinchDistRef.current = Math.hypot(a.x - b.x, a.y - b.y);
+    }
+  }, []);
+  const onPointerMove = useCallback((e: React.PointerEvent) => {
+    const cam = rend3DRef.current?.camera;
+    if (!cam || !pointersRef.current.has(e.pointerId)) return;
+    const prev = pointersRef.current.get(e.pointerId)!;
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      // Pinch zoom (spreading fingers zooms in)
+      const [a, b] = [...pointersRef.current.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinchDistRef.current > 0) cam.handleWheel(-(dist - pinchDistRef.current) * 3);
+      pinchDistRef.current = dist;
+      return;
+    }
+    const m = mouseRef.current;
+    if (!m.down) return;
+    if ((e.buttons & 2) !== 0) {   // right-button pan (mouse)
+      const sc = cam.radius * 0.0015;
+      for (let k = 0; k < 3; k++) cam.target[k] -= sc * (dx * cam.right[k] - dy * cam.up[k]);
+      cam._recompute();
+    } else {
+      cam.handleMouseDelta(dx, dy);
+    }
+    m.lastX = e.clientX; m.lastY = e.clientY;
+  }, []);
+  const onPointerUp = useCallback((e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size === 0) {
+      mouseRef.current.down = false;
+      pinchDistRef.current = 0;
+    }
+  }, []);
   const onWheel      = useCallback((e:React.WheelEvent)=>{ rend3DRef.current?.camera.handleWheel(e.deltaY); },[]);
   const onContextMenu= useCallback((e:React.MouseEvent)=>e.preventDefault(),[]);
   const resetCamera  = useCallback(()=>{
@@ -567,6 +778,50 @@ export default function OffshoreWindFarmLab() {
     rend3DRef.current?.camera.resetTo(
       [preset.nx/2,preset.ny/2,preset.nz*0.45],Math.PI*1.1,0.4,Math.max(preset.nx,preset.ny)*1.9);
   },[domainIdx]);
+
+  // ── Keyboard shortcuts: Space run/pause · R reset camera · H/ ? help · Esc close
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (e.code === 'Space') { e.preventDefault(); setRunning(r => !r); }
+      else if (e.code === 'KeyR') resetCamera();
+      else if (e.code === 'KeyH' || e.key === '?') setShowHelp(h => !h);
+      else if (e.code === 'Escape') setShowHelp(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [resetCamera]);
+
+  // ── WebM video export (canvas captureStream + MediaRecorder) ──────────────
+  const toggleRecord = useCallback(() => {
+    if (mediaRecRef.current) {
+      mediaRecRef.current.stop();
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas || !('captureStream' in canvas) || typeof MediaRecorder === 'undefined') return;
+    try {
+      const mime = ['video/webm;codecs=vp9', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
+      const rec = new MediaRecorder(canvas.captureStream(30), mime ? { mimeType: mime } : undefined);
+      mediaChunksRef.current = [];
+      rec.ondataavailable = (e) => { if (e.data.size) mediaChunksRef.current.push(e.data); };
+      rec.onstop = () => {
+        const blob = new Blob(mediaChunksRef.current, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `les_sim_t${frameRef.current}.webm`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        mediaRecRef.current = null;
+        setRecording(false);
+      };
+      mediaRecRef.current = rec;
+      rec.start(200);
+      setRecording(true);
+    } catch { mediaRecRef.current = null; setRecording(false); }
+  }, []);
 
   const preset = DOMAIN_PRESETS[domainIdx];
 
@@ -577,11 +832,46 @@ export default function OffshoreWindFarmLab() {
       {/* 3D canvas — fills remaining height above chart */}
       <div className="relative flex-1 min-h-0">
         <canvas ref={canvasRef}
-          className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
-          onMouseDown={onMouseDown} onMouseMove={onMouseMove}
-          onMouseUp={onMouseUp} onMouseLeave={onMouseUp}
+          role="img"
+          aria-label="3D wind farm simulation. Drag to orbit, right-drag to pan, scroll or pinch to zoom."
+          className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing [touch-action:none]"
+          onPointerDown={onPointerDown} onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
           onWheel={onWheel} onContextMenu={onContextMenu}
         />
+
+        {/* Help overlay */}
+        {showHelp && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/70 z-50 p-4" role="dialog" aria-label="Help">
+            <div className="max-w-md w-full bg-[#0b1220] border border-white/15 rounded-2xl p-5 text-slate-300 text-sm max-h-[85vh] overflow-y-auto">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-white font-bold">Help — WebGPU LES Lab</h2>
+                <button onClick={() => setShowHelp(false)} aria-label="Close help" className="text-slate-400 hover:text-white text-lg leading-none">✕</button>
+              </div>
+              <h3 className="text-cyan-300 font-semibold mb-1">Camera & keyboard</h3>
+              <ul className="list-disc ml-5 mb-3 space-y-0.5 text-[13px]">
+                <li>Drag (mouse/touch): orbit · Right-drag: pan · Scroll/pinch: zoom</li>
+                <li><b>Space</b>: run/pause · <b>R</b>: reset camera · <b>H</b> or <b>?</b>: help · <b>Esc</b>: close</li>
+              </ul>
+              <h3 className="text-cyan-300 font-semibold mb-1">Physics in 30 seconds</h3>
+              <ul className="list-disc ml-5 mb-3 space-y-0.5 text-[13px]">
+                <li><b>LBM</b>: lattice-Boltzmann flow solver on the GPU (D3Q27 TRT or D3Q19 BGK).</li>
+                <li><b>Smagorinsky Cs</b>: sub-grid turbulence intensity of the LES closure.</li>
+                <li><b>TI</b>: inflow turbulence intensity (0.08 ≈ 8% offshore).</li>
+                <li><b>Wake strength</b>: scales actuator-line thrust (1.0 = physical Ct).</li>
+                <li><b>Λ=3/16 (TRT)</b>: magic parameter suppressing checkerboard modes.</li>
+                <li><b>Gusts</b>: sinusoidal wind-speed modulation over time.</li>
+              </ul>
+              <h3 className="text-cyan-300 font-semibold mb-1">Tools</h3>
+              <p className="text-[13px]">
+                AEP (Rayleigh/Weibull/ERA5 + Monte Carlo P10–P90), wake-model comparison,
+                ERA5 import, direction & speed sweeps, layout editor (presets + JSON),
+                HTML report export, WebM screen recording. Settings and custom
+                layouts persist in localStorage.
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* GPU error */}
         {gpuError && (
@@ -629,16 +919,31 @@ export default function OffshoreWindFarmLab() {
           onRestart={handleRestart}
         />
 
+        {/* Mobile controls toggle */}
+        <button onClick={() => setMobileOpen(o => !o)} aria-label="Toggle control panel"
+          className="md:hidden absolute right-4 top-4 z-20 px-3 py-2 rounded-xl bg-black/70 border border-white/20 text-white text-sm">
+          ☰ Controls
+        </button>
+
         {/* Legacy quick controls (right side) */}
-        <aside className="absolute right-4 top-4 bottom-4 w-52 flex flex-col gap-2 z-10 pointer-events-auto">
+        <aside className={`${mobileOpen ? 'flex' : 'hidden'} md:flex absolute right-4 top-16 md:top-4 bottom-4 w-52 flex-col gap-2 z-10 pointer-events-auto`}>
           <div className="bg-black/65 backdrop-blur rounded-xl p-3 border border-white/10">
-            <h1 className="text-white font-bold text-sm">WebGPU LES Lab</h1>
+            <div className="flex items-start justify-between">
+              <h1 className="text-white font-bold text-sm">WebGPU LES Lab</h1>
+              <button onClick={() => setShowHelp(true)} aria-label="Help and shortcuts (?)"
+                className="text-slate-400 hover:text-white text-sm font-bold px-1">?</button>
+            </div>
             <p className="text-slate-500 text-[11px] mt-0.5">{solverType === 'd3q27-trt' ? 'D3Q27 TRT' : 'D3Q19 BGK'} · Smagorinsky · AD</p>
             <div className="flex flex-wrap gap-1 mt-2 text-[11px] font-mono">
               <span className="text-slate-500">{preset.nx}×{preset.ny}×{preset.nz}</span>
               <span className="text-slate-400">{fps} fps</span>
               <span className="text-cyan-500">t={stepCount}</span>
             </div>
+            {perfHud && (
+              <p className="text-[10px] font-mono text-slate-500 mt-1" title="GPU pass times (timestamp queries)">
+                GPU solve {perfHud.solver.toFixed(1)}ms · part {perfHud.particles.toFixed(1)}ms · draw {perfHud.render.toFixed(1)}ms
+              </p>
+            )}
           </div>
 
           <button onClick={()=>setRunning(r=>!r)} disabled={!ready}
@@ -654,6 +959,8 @@ export default function OffshoreWindFarmLab() {
               <Slider label="Speed" value={windSpeedMs} min={4} max={20} step={0.5} unit=" m/s" digits={1} onChange={setWindSpeedMs} />
               <Slider label="Dir" value={windDir} min={0} max={359} step={1} unit="°" digits={0} onChange={setWindDir} />
               <Slider label="TI" value={ti} min={0.01} max={0.25} step={0.01} digits={2} onChange={setTi} />
+              <Slider label="Gust amp" value={gustAmp} min={0} max={30} step={1} unit=" %" digits={0} onChange={setGustAmp} />
+              <Slider label="Gust period" value={gustPeriod} min={200} max={4000} step={100} unit=" steps" digits={0} onChange={setGustPeriod} />
             </Section>
             <Section title="Farm">
               <Slider label="Wake str" value={wakeStrength} min={0.1} max={1.5} step={0.05} digits={2} onChange={setWakeStrength} />
@@ -796,6 +1103,23 @@ export default function OffshoreWindFarmLab() {
                 windRecords={windRecords}
                 windSpeedMs={windSpeedMs}
               />
+            )}
+            {ready && (
+              <SpeedSweepPanel
+                onStartSpeedSweep={startSpeedSweep}
+                sweepResults={speedSweepResults}
+                sweepProgress={speedSweepProgress}
+              />
+            )}
+            {ready && (
+              <button onClick={toggleRecord}
+                className={`text-xs border rounded px-3 py-1 backdrop-blur ${
+                  recording
+                    ? 'bg-red-500/30 border-red-400/60 text-red-200 animate-pulse'
+                    : 'bg-black/50 border-white/10 text-white hover:bg-white/10'
+                }`}>
+                {recording ? '⏹ Stop & download WebM' : '⏺ Record WebM'}
+              </button>
             )}
           </div>
         </div>

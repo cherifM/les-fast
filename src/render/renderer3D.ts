@@ -209,6 +209,7 @@ export class Renderer3D {
     windDirDeg:   number,
     windSpeedLat: number,
     vizMode:      number = 0,
+    tsEnd?: { querySet: GPUQuerySet; endIndex: number },
   ) {
     const canvas = this.ctx.canvas as HTMLCanvasElement;
     const w = canvas.width  || 1;
@@ -226,6 +227,7 @@ export class Renderer3D {
     }
 
     const pass = enc.beginRenderPass({
+      ...(tsEnd ? { timestampWrites: { querySet: tsEnd.querySet, endOfPassWriteIndex: tsEnd.endIndex } } : {}),
       colorAttachments: [{
         view:       texture.createView(),
         loadOp:     'clear', storeOp: 'store',

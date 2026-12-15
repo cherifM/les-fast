@@ -249,6 +249,22 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
         {selected !== null && (
           <span className="text-yellow-400">T{selected + 1} selected</span>
         )}
+        {selected !== null && turbines[selected] && (
+          <label className="flex items-center gap-1 ml-1">
+            <span className="text-gray-400">Yaw</span>
+            <input
+              type="range" min={-30} max={30} step={1}
+              value={turbines[selected].yawDeg ?? 0}
+              aria-label={`Yaw angle for turbine ${selected + 1}`}
+              onChange={e => {
+                const v = +e.target.value;
+                setTurbines(ts => ts.map((t, i) => i === selected ? { ...t, yawDeg: v } : t));
+              }}
+              className="w-20 h-1 accent-yellow-400"
+            />
+            <span className="text-yellow-300 font-mono w-9">{turbines[selected].yawDeg ?? 0}°</span>
+          </label>
+        )}
         <div className="flex-1" />
         <button disabled={selected === null || turbines.length <= 1} onClick={deleteSelected}
           className="px-2 py-0.5 rounded text-[11px] border border-red-500/40 text-red-400 hover:bg-red-500/20 disabled:opacity-30">

@@ -1,6 +1,6 @@
 import shaderCode from './lbmD3Q27.wgsl?raw';
-export { PHYS_TO_LAT, inflowProfileScale, type SolverParams, type Turbine } from './lbmD3Q19';
-import { inflowProfileScale } from './lbmD3Q19';
+export { PHYS_TO_LAT, inflowProfileScale, type SolverParams, type Turbine, type StepTimestamps } from './lbmD3Q19';
+import { inflowProfileScale, type StepTimestamps } from './lbmD3Q19';
 
 // D3Q27 velocity tables — must match lbmD3Q27.wgsl exactly
 const Q = 27;
@@ -64,6 +64,14 @@ export class LbmD3Q27Solver {
   async initialise() {
     const { nx, ny, nz } = this.params;
     const nCells = nx * ny * nz;
+    const needBytes = nCells * Q * 4;
+    if (needBytes > this.device.limits.maxStorageBufferBindingSize
+        || needBytes > this.device.limits.maxBufferSize) {
+      throw new Error(
+        `Domain ${nx}×${ny}×${nz} needs ${Math.round(needBytes / 1e6)} MB per distribution buffer, ` +
+        `exceeding this GPU's limit of ${Math.round(this.device.limits.maxStorageBufferBindingSize / 1e6)} MB. ` +
+        'Choose a smaller domain or the D3Q19 solver.');
+    }
     const storageRW = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
 
     this.fA = this.device.createBuffer({ label: 'fA-27', size: nCells * Q * 4, usage: storageRW });
@@ -193,12 +201,27 @@ export class LbmD3Q27Solver {
     this.uploadParams();
   }
 
-  step(commandEncoder: GPUCommandEncoder) {
+  /** Update one turbine's yaw (deg) in the GPU turbine buffer + TS mirror. */
+  updateTurbineYaw(index: number, yawDeg: number) {
+    const t = this.turbines[index];
+    if (!t) return;
+    t.yawDeg = yawDeg;
+    this.device.queue.writeBuffer(this.turbineBuffer, index * 32 + 24, new Float32Array([yawDeg]));
+  }
+
+  step(commandEncoder: GPUCommandEncoder, ts?: StepTimestamps) {
     this.time += 1;
     const off = this.slot * LbmD3Q27Solver.SLOT;
     this.uploadParams(off);        // write this step's time to its own ring slot
     const { nx, ny, nz } = this.params;
-    const pass = commandEncoder.beginComputePass({ label: 'lbm27-step' });
+    const pass = commandEncoder.beginComputePass({
+      label: 'lbm27-step',
+      ...(ts ? { timestampWrites: {
+        querySet: ts.querySet,
+        ...(ts.beginIndex !== undefined ? { beginningOfPassWriteIndex: ts.beginIndex } : {}),
+        ...(ts.endIndex !== undefined ? { endOfPassWriteIndex: ts.endIndex } : {}),
+      } } : {}),
+    });
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.ping ? this.bgA : this.bgB, [off]);
     pass.dispatchWorkgroups(Math.ceil(nx/8), Math.ceil(ny/8), Math.ceil(nz/4));
