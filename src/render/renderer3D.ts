@@ -15,10 +15,14 @@ export class Renderer3D {
   private macroBuffer:   GPUBuffer;
   private turbineBuf:    GPUBuffer;
   private particleBuf?:  GPUBuffer;   // optional; injected after ParticleSystem.initialise()
+  private headBuf?:      GPUBuffer;
   private nx: number; private ny: number; private nz: number;
   private turbCount:     number;
-  // Tiny 1-slot dummy for when particles are not yet ready
+  // Full-size dummies so the fragment shader's indexed range is always in bounds
   private dummyParticle!: GPUBuffer;
+  private dummyHead!:     GPUBuffer;
+  // Last render params, reused by captureSnapshot()
+  private lastParams = { time: 0, windDirDeg: 270, windSpeedLat: 0.1, vizMode: 0 };
 
   constructor(
     device:      GPUDevice,
@@ -44,9 +48,17 @@ export class Renderer3D {
   }
 
   /** Call after ParticleSystem.initialise() to wire particle trails into the renderer */
-  setParticleBuffer(buf: GPUBuffer) {
+  setParticleBuffer(buf: GPUBuffer, headBuf?: GPUBuffer) {
     this.particleBuf = buf;
+    this.headBuf = headBuf;
     this._rebuildBindGroup();
+  }
+
+  /** Free buffers owned by this renderer (macro/turbine/particle buffers are borrowed). */
+  destroy() {
+    for (const b of [this.camBuffer, this.dummyParticle, this.dummyHead]) {
+      try { b?.destroy(); } catch { /* already destroyed */ }
+    }
   }
 
   async initialise(): Promise<void> {
@@ -59,11 +71,17 @@ export class Renderer3D {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
-    // 64-byte dummy particle buffer (scene3D needs binding 3 even before particles init)
+    // Full-size zero-filled dummies: scene3D indexes 64×12 trail vec4s and
+    // 64 head u32s even before particles are attached (64 B was out of bounds).
     this.dummyParticle = device.createBuffer({
       label: 'dummy-particles',
-      size:  64,
-      usage: GPUBufferUsage.STORAGE,
+      size:  64 * 12 * 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    this.dummyHead = device.createBuffer({
+      label: 'dummy-heads',
+      size:  64 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 
     const mod  = device.createShaderModule({ label: 'scene3D', code: scene3DCode });
@@ -88,6 +106,7 @@ export class Renderer3D {
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       ],
     });
 
@@ -112,8 +131,76 @@ export class Renderer3D {
         { binding: 1, resource: { buffer: this.macroBuffer } },
         { binding: 2, resource: { buffer: this.turbineBuf  } },
         { binding: 3, resource: { buffer: this.particleBuf ?? this.dummyParticle } },
+        { binding: 4, resource: { buffer: this.headBuf ?? this.dummyHead } },
       ],
     });
+  }
+
+  private _uploadCamera(w: number, h: number) {
+    const p = this.lastParams;
+    this.camera.writeBuffer(
+      this.camArray, w / h, p.time, p.windDirDeg, p.windSpeedLat,
+      this.nx, this.ny, this.nz, this.turbCount, p.vizMode,
+    );
+    this.device.queue.writeBuffer(this.camBuffer, 0, this.camArray);
+  }
+
+  /**
+   * Render the current scene to an offscreen texture and read it back as a
+   * PNG data URL. (canvas.toDataURL() on a WebGPU canvas is unreliable: the
+   * drawing buffer is cleared after compositing.)
+   */
+  async captureSnapshot(): Promise<string> {
+    const canvas = this.ctx.canvas as HTMLCanvasElement;
+    const w = canvas.width || 1, h = canvas.height || 1;
+    const { device } = this;
+    const format = navigator.gpu.getPreferredCanvasFormat();
+
+    const tex = device.createTexture({
+      label: 'snapshot',
+      size: [w, h], format,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    try {
+      this._uploadCamera(w, h);
+      const enc = device.createCommandEncoder({ label: 'snapshot-enc' });
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{
+          view: tex.createView(), loadOp: 'clear', storeOp: 'store',
+          clearValue: { r: 0.05, g: 0.10, b: 0.20, a: 1 },
+        }],
+      });
+      pass.setPipeline(this.pipeline);
+      pass.setBindGroup(0, this.bindGroup);
+      pass.draw(3);
+      pass.end();
+
+      const bytesPerRow = Math.ceil(w * 4 / 256) * 256;
+      const staging = device.createBuffer({
+        label: 'snapshot-staging',
+        size: bytesPerRow * h,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      enc.copyTextureToBuffer(
+        { texture: tex }, { buffer: staging, bytesPerRow, rowsPerImage: h }, [w, h]);
+      device.queue.submit([enc.finish()]);
+
+      await staging.mapAsync(GPUMapMode.READ);
+      const src = new Uint8Array(staging.getMappedRange());
+      const out = document.createElement('canvas');
+      out.width = w; out.height = h;
+      const octx = out.getContext('2d')!;
+      const img = octx.createImageData(w, h);
+      for (let y = 0; y < h; y++) {
+        img.data.set(src.subarray(y * bytesPerRow, y * bytesPerRow + w * 4), y * w * 4);
+      }
+      staging.unmap();
+      staging.destroy();
+      octx.putImageData(img, 0, 0);
+      return out.toDataURL('image/png');
+    } finally {
+      tex.destroy();
+    }
   }
 
   render(
@@ -127,11 +214,8 @@ export class Renderer3D {
     const w = canvas.width  || 1;
     const h = canvas.height || 1;
 
-    this.camera.writeBuffer(
-      this.camArray, w / h, time, windDirDeg, windSpeedLat,
-      this.nx, this.ny, this.nz, this.turbCount, vizMode,
-    );
-    this.device.queue.writeBuffer(this.camBuffer, 0, this.camArray);
+    this.lastParams = { time, windDirDeg, windSpeedLat, vizMode };
+    this._uploadCamera(w, h);
 
     // Guard against canvas being resized/invalidated between frames
     let texture: GPUTexture;

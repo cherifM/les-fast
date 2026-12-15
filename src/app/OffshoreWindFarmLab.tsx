@@ -33,12 +33,12 @@ function makeTurbines(nx: number, ny: number, nz: number): Turbine[] {
 }
 
 const METRICS_EVERY = 30;   // dispatch metrics every N simulation steps
-const PARTICLE_EVERY = 2;   // dispatch particle advection every N frames
 
 // Common interface for both solver types (duck-typed)
 type AnyLbmSolver = {
   step:           (enc: GPUCommandEncoder) => void;
   updateParams:   (p: Partial<SolverParams>) => void;
+  destroy:        () => void;
   macro:          GPUBuffer;
   turbineBuffer:  GPUBuffer;
   paramsBuffer:   GPUBuffer;
@@ -84,14 +84,16 @@ export default function OffshoreWindFarmLab() {
   const ctxRef         = useRef<GPUCanvasContext|null>(null);
   const rafRef         = useRef<number>(0);
   const frameRef       = useRef<number>(0);
-  const initDoneRef    = useRef(false);
+  // Generation token: incremented on every restart/unmount. Async work
+  // (init, metrics readback) captures the generation at dispatch and
+  // discards its result if the generation has moved on.
+  const genRef         = useRef(0);
   const runningRef     = useRef(false);
   const stepsPFRef     = useRef(8);
+  const manualSpfRef   = useRef(false);   // true once the user drags the SPF slider
   const windDirRef     = useRef(270);
   const windSpdRef     = useRef(10);
   const metricsStepRef = useRef(0);
-  const particleFrame  = useRef(0);
-  const lastFrameMs    = useRef(performance.now());
 
   const [ready,    setReady]    = useState(false);
   const [gpuError, setGpuError] = useState('');
@@ -153,14 +155,28 @@ export default function OffshoreWindFarmLab() {
   useEffect(() => { windSpdRef.current  = windSpeedMs;  }, [windSpeedMs]);
   useEffect(() => { yawOptRef.current   = yawOpt;       }, [yawOpt]);
 
+  // ── Teardown: destroy every GPU buffer owned by the current sim ──────────
+  const destroySimObjects = useCallback(() => {
+    try { solverRef.current?.destroy(); } catch { /* already destroyed */ }
+    try { metricsRef.current?.destroy(); } catch { /* already destroyed */ }
+    try { rend3DRef.current?.destroy(); } catch { /* already destroyed */ }
+    try { particleRef.current?.destroy(); } catch { /* already destroyed */ }
+    solverRef.current = null; metricsRef.current = null;
+    rend3DRef.current = null; particleRef.current = null;
+  }, []);
+
   // ── Build/rebuild the simulation ──────────────────────────────────────────
+  // Returns false if superseded by a newer restart/unmount (genId mismatch);
+  // partial objects are destroyed on every failure/cancel path.
   const startSim = useCallback(async (
     device:     GPUDevice,
     ctx:        GPUCanvasContext,
     sType:      SolverType,
     dIdx:       number,
     initParams: Partial<SolverParams>,
-  ) => {
+    genId?:     number,
+  ): Promise<boolean> => {
+    const cancelled = () => genId !== undefined && genRef.current !== genId;
     const preset  = DOMAIN_PRESETS[dIdx];
     const { nx, ny, nz } = preset;
     const turbines = customTurbinesRef.current ?? makeTurbines(nx, ny, nz);
@@ -172,234 +188,272 @@ export default function OffshoreWindFarmLab() {
       smagorinskyCs:       0.17,
       wakeStrength:        0.72,
       yawOffset:           0,
+      hubHeight:           turbines[0]?.hubHeight ?? nz * 0.5,
       ...initParams,
     };
 
-    // Create solver
-    let solver: AnyLbmSolver;
-    if (sType === 'd3q27-trt') {
-      const s = new LbmD3Q27Solver(device, spBase, turbines);
-      await s.initialise();
-      solver = s as unknown as AnyLbmSolver;
-    } else {
-      const s = new LbmD3Q19Solver(device, spBase, turbines);
-      await s.initialise();
-      solver = s as unknown as AnyLbmSolver;
+    let solver: AnyLbmSolver | null = null;
+    let met:    SolverMetrics | null = null;
+    let r3d:    Renderer3D | null = null;
+    let psys:   ParticleSystem | null = null;
+    const cleanupPartials = () => {
+      try { psys?.destroy(); } catch { /* ignore */ }
+      try { r3d?.destroy(); } catch { /* ignore */ }
+      try { met?.destroy(); } catch { /* ignore */ }
+      try { solver?.destroy(); } catch { /* ignore */ }
+      if (particleRef.current === psys) particleRef.current = null;
+      if (rend3DRef.current === r3d) rend3DRef.current = null;
+      if (metricsRef.current === met) metricsRef.current = null;
+      if (solverRef.current === solver) solverRef.current = null;
+    };
+
+    try {
+      if (sType === 'd3q27-trt') {
+        const s = new LbmD3Q27Solver(device, spBase, turbines);
+        await s.initialise();
+        solver = s as unknown as AnyLbmSolver;
+      } else {
+        const s = new LbmD3Q19Solver(device, spBase, turbines);
+        await s.initialise();
+        solver = s as unknown as AnyLbmSolver;
+      }
+      if (cancelled()) { cleanupPartials(); return false; }
+      solverRef.current = solver;
+
+      // Warm-up
+      for (let i = 0; i < 16; i++) {
+        const enc = device.createCommandEncoder();
+        solver.step(enc);
+        device.queue.submit([enc.finish()]);
+      }
+
+      met = new SolverMetrics(device, turbines);
+      await met.initialise(solver.macro, solver.turbineBuffer, solver.paramsBuffer);
+      if (cancelled()) { cleanupPartials(); return false; }
+      metricsRef.current = met;
+      setTurbineLabels(turbines.map((_,i) => ({ label: `T${i+1}` })));
+      setTurbineGeom(turbines);
+      setMetricsHistory([]);
+      frameRef.current       = 0;
+      metricsStepRef.current = 0;
+
+      r3d = new Renderer3D(device, ctx, solver.macro, solver.turbineBuffer, nx, ny, nz, turbines.length);
+      await r3d.initialise();
+      if (cancelled()) { cleanupPartials(); return false; }
+      rend3DRef.current = r3d;
+
+      psys = new ParticleSystem(device, solver.macro, nx, ny, nz,
+        windSpdRef.current * PHYS_TO_LAT, turbines, windDirRef.current);
+      await psys.initialise();
+      if (cancelled()) { cleanupPartials(); return false; }
+      particleRef.current = psys;
+      r3d.setParticleBuffer(psys.trailBuffer, psys.headBuffer);
+
+      // Reset camera to new domain size
+      const CAM_TARGET = [nx/2, ny/2, nz*0.45] as [number,number,number];
+      r3d.camera.resetTo(CAM_TARGET, Math.PI*1.1, 0.4, Math.max(nx,ny)*1.9);
+
+      setReady(true);
+      setRunning(true);
+      runningRef.current = true;
+      return true;
+    } catch (e) {
+      cleanupPartials();
+      throw e;
     }
-    solverRef.current = solver;
-
-    // Warm-up
-    for (let i = 0; i < 16; i++) {
-      const enc = device.createCommandEncoder();
-      solver.step(enc);
-      device.queue.submit([enc.finish()]);
-    }
-
-    // Metrics pipeline
-    const met = new SolverMetrics(device, turbines);
-    await met.initialise(solver.macro, solver.turbineBuffer, solver.paramsBuffer);
-    metricsRef.current = met;
-    setTurbineLabels(turbines.map((_,i) => ({ label: `T${i+1}` })));
-    setTurbineGeom(turbines);
-    setMetricsHistory([]);
-    frameRef.current       = 0;
-    metricsStepRef.current = 0;
-    particleFrame.current  = 0;
-
-    // Renderer
-    const r3d = new Renderer3D(device, ctx, solver.macro, solver.turbineBuffer, nx, ny, nz, turbines.length);
-    await r3d.initialise();
-    rend3DRef.current = r3d;
-
-    // Particle system — helical tip vortex seeding + uniform inflow grid
-    const psys = new ParticleSystem(device, solver.macro, nx, ny, nz, windSpdRef.current * PHYS_TO_LAT, turbines);
-    await psys.initialise();
-    particleRef.current = psys;
-    r3d.setParticleBuffer(psys.trailBuffer);
-
-    // Reset camera to new domain size
-    const CAM_TARGET = [nx/2, ny/2, nz*0.45] as [number,number,number];
-    r3d.camera.resetTo(CAM_TARGET, Math.PI*1.1, 0.4, Math.max(nx,ny)*1.9);
-
-    setReady(true);
-    setRunning(true);
-    runningRef.current = true;
   }, []);
 
-  // ── Initial setup + RAF loop ──────────────────────────────────────────────
+  const vizModeRef = useRef(vizMode);
+  useEffect(() => { vizModeRef.current = vizMode; }, [vizMode]);
+
+  // ── Single RAF loop (started once; reads current solver refs each frame) ──
+  const frameStateRef = useRef({
+    lastFpsTime: 0, fpsFrames: 0, lastFrameMs: 0, adaptCount: 0,
+    yawOptStep: 0, yawOptBasePwr: 0,
+  });
+  const frame = useCallback(function frame() {
+    rafRef.current = requestAnimationFrame(frame);
+    const st = frameStateRef.current;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (!st.lastFpsTime) {
+      st.lastFpsTime = performance.now();
+      st.lastFrameMs = st.lastFpsTime;
+    }
+    const now = performance.now();
+    st.fpsFrames++;
+
+    // Inline canvas resize (no ctx.configure — swapchain auto-updates)
+    {
+      const dpr = window.devicePixelRatio || 1;
+      const wW  = Math.round(canvas.clientWidth  * dpr);
+      const wH  = Math.round(canvas.clientHeight * dpr);
+      if (wW > 0 && wH > 0 && (canvas.width !== wW || canvas.height !== wH)) {
+        canvas.width  = wW;
+        canvas.height = wH;
+      }
+    }
+
+    // Throttled UI state updates (every 500 ms)
+    if (now - st.lastFpsTime >= 500) {
+      setFps(Math.round(st.fpsFrames * 1000 / (now - st.lastFpsTime)));
+      setStepCount(frameRef.current);
+      setStepsPerFrame(stepsPFRef.current);
+      st.fpsFrames = 0; st.lastFpsTime = now;
+    }
+
+    // Adaptive steps/frame (every 30 frames; disabled once user sets it manually)
+    const dtMs = now - st.lastFrameMs;
+    st.lastFrameMs = now;
+    if (!manualSpfRef.current && ++st.adaptCount >= 30) {
+      st.adaptCount = 0;
+      if (dtMs > 22 && stepsPFRef.current > 1) {
+        stepsPFRef.current = Math.max(1, stepsPFRef.current - 1);
+      } else if (dtMs < 14 && stepsPFRef.current < 32) {
+        stepsPFRef.current = Math.min(32, stepsPFRef.current + 1);
+      }
+    }
+
+    const solver = solverRef.current;
+    const r3d    = rend3DRef.current;
+    const device = deviceRef.current;
+    if (!solver || !r3d || !device) return;
+
+    const enc = device.createCommandEncoder();
+
+    if (runningRef.current) {
+      const spf = stepsPFRef.current;
+      for (let s = 0; s < spf; s++) solver.step(enc);
+      frameRef.current += spf;
+
+      // Dispatch metrics every N steps
+      const met = metricsRef.current;
+      metricsStepRef.current += spf;
+      if (met && metricsStepRef.current >= METRICS_EVERY) {
+        metricsStepRef.current = 0;
+        met.dispatch(enc);
+        const snap = frameRef.current;
+        const genAtDispatch = genRef.current;
+        const swAtDispatch  = sweepRef.current;
+        const idxAtDispatch = swAtDispatch?.currentIdx ?? -1;
+        met.read().then(res => {
+          if (!res || genRef.current !== genAtDispatch) return;
+          lastMetricsRef.current = res;
+          setMetricsHistory(h => {
+            const next = [...h, { step: snap, metrics: res }];
+            return next.length > 500 ? next.slice(next.length - 500) : next;
+          });
+          // Accumulate power for the direction the sample was dispatched under
+          const sw = sweepRef.current;
+          if (sw?.active && sw === swAtDispatch && sw.currentIdx === idxAtDispatch) {
+            sw.powerAccum += res.reduce((s, m) => s + m.power, 0);
+            sw.powerCount++;
+          }
+          // ── Simple gradient-ascent yaw optimization ──────────
+          if (yawOptRef.current && res.length > 0) {
+            const farmPwr = res.reduce((s, m) => s + m.power, 0);
+            st.yawOptStep++;
+            if (st.yawOptStep === 1) {
+              st.yawOptBasePwr = farmPwr;
+            } else if (st.yawOptStep >= 3) {
+              if (farmPwr < st.yawOptBasePwr * 0.99) {
+                yawSweepDir.current *= -1;
+                solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current * 2 });
+              } else {
+                st.yawOptBasePwr = farmPwr;
+                solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current });
+              }
+              st.yawOptStep = 0;
+            }
+          }
+        }).catch(() => { /* read() never rejects; belt-and-braces */ });
+      }
+
+      // ── Direction sweep state machine ─────────────────────────────────
+      const sw = sweepRef.current;
+      if (sw?.active) {
+        sw.stepsDone += spf;
+        if (sw.stepsDone >= sw.totalSteps) {
+          const avgPower = sw.powerCount > 0 ? sw.powerAccum / sw.powerCount : 0;
+          sw.results.push({ dir: sw.dirs[sw.currentIdx], power: avgPower });
+          sw.currentIdx++;
+          sw.stepsDone  = 0;
+          sw.powerAccum = 0;
+          sw.powerCount = 0;
+          setSweepProgress(sw.currentIdx / sw.dirs.length);
+          if (sw.currentIdx >= sw.dirs.length) {
+            sw.active = false;
+            setSweepResults([...sw.results]);
+            solver.updateParams({ windDirectionDeg: windDirRef.current });
+            sweepRef.current = null;
+          } else {
+            solver.updateParams({ windDirectionDeg: sw.dirs[sw.currentIdx] });
+          }
+        }
+      }
+
+      // Particle advection locked to accumulated solver time
+      const psys = particleRef.current;
+      if (psys) psys.dispatch(enc, spf, windSpdRef.current * PHYS_TO_LAT);
+    }
+
+    r3d.render(enc, frameRef.current * 0.016, windDirRef.current,
+      windSpdRef.current * PHYS_TO_LAT, vizModeRef.current);
+    device.queue.submit([enc.finish()]);
+  }, []);
+
+  // ── Initial setup (single mount; StrictMode-safe via cancelled flag) ──────
   useEffect(() => {
-    if (initDoneRef.current) return;
-    initDoneRef.current = true;
+    let cancelled = false;
 
     (async () => {
       if (!navigator.gpu) { setGpuError('WebGPU unavailable. Use Chrome 113+.'); return; }
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (cancelled) return;
       if (!adapter) { setGpuError('No WebGPU adapter found.'); return; }
       const device = await adapter.requestDevice();
-      device.lost.then(i => setGpuError(`GPU device lost: ${i.message}`));
+      if (cancelled) { try { device.destroy(); } catch { /* ignore */ } return; }
+      device.lost.then(i => {
+        if (i.reason !== 'destroyed') setGpuError(`GPU device lost: ${i.message}`);
+      });
+      device.addEventListener('uncapturederror', (e: GPUUncapturedErrorEvent) => {
+        console.error(e.error);
+        setGpuError(`GPU validation error: ${e.error.message}`);
+      });
       deviceRef.current = device;
 
-      const canvas = canvasRef.current!;
+      const canvas = canvasRef.current;
+      if (!canvas) { setGpuError('Canvas not ready.'); return; }
       canvas.width  = (canvas.clientWidth  || window.innerWidth)  * window.devicePixelRatio;
       canvas.height = (canvas.clientHeight || window.innerHeight) * window.devicePixelRatio;
       const ctx = canvas.getContext('webgpu') as GPUCanvasContext;
-      ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode:'opaque' });
+      ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: 'opaque' });
       ctxRef.current = ctx;
 
-      await startSim(device, ctx, 'd3q27-trt', 0, {});
+      const ok = await startSim(device, ctx, 'd3q27-trt', 0, {}, genRef.current);
+      if (cancelled || !ok) return;
+      rafRef.current = requestAnimationFrame(frame);
+    })().catch(e => { if (!cancelled) setGpuError(String(e)); });
 
-      let lastFpsTime = performance.now(); let fpsFrames = 0;
-      const HIST_MAX = 500;
+    return () => {
+      cancelled = true;
+      genRef.current++;                     // invalidate in-flight async work
+      cancelAnimationFrame(rafRef.current);
+      destroySimObjects();
+      try { deviceRef.current?.destroy(); } catch { /* already destroyed */ }
+      deviceRef.current = null;
+      ctxRef.current = null;
+    };
+  }, [startSim, destroySimObjects, frame]);
 
-      // Yaw optimization state (gradient ascent, one turbine at a time)
-      let yawOptStep    = 0;
-      let yawOptTurbine = 0;
-      let yawOptBasePwr = 0;
-      const YAW_WAIT    = 200;   // LBM steps before reading power
-
-      function loop() {
-        rafRef.current = requestAnimationFrame(loop);
-        const now = performance.now();
-        fpsFrames++;
-
-        // ── Inline canvas resize check (no ResizeObserver, no ctx.configure) ─
-        // Do this FIRST — before any GPU work — so getCurrentTexture() gets
-        // a fresh texture of the correct new dimensions.
-        {
-          const canvas = canvasRef.current!;
-          const dpr = window.devicePixelRatio || 1;
-          const wW  = Math.round(canvas.clientWidth  * dpr);
-          const wH  = Math.round(canvas.clientHeight * dpr);
-          if (wW > 0 && wH > 0 && (canvas.width !== wW || canvas.height !== wH)) {
-            canvas.width  = wW;
-            canvas.height = wH;
-            // No ctx.configure() needed — WebGPU auto-updates swapchain on resize
-          }
-        }
-
-        // ── Throttled UI state updates (every 500 ms) ─────────────────────
-        if (now - lastFpsTime >= 500) {
-          setFps(Math.round(fpsFrames * 1000 / (now - lastFpsTime)));
-          setStepCount(frameRef.current);
-          setStepsPerFrame(stepsPFRef.current);
-          fpsFrames = 0; lastFpsTime = now;
-        }
-
-        // ── Adaptive SPF (ref-only, no setState in hot path) ─────────────
-        const dt = now - lastFrameMs.current;
-        lastFrameMs.current = now;
-        if (dt > 22 && stepsPFRef.current > 1) {
-          stepsPFRef.current = Math.max(1, stepsPFRef.current - 1);
-        } else if (dt < 14 && stepsPFRef.current < 32) {
-          stepsPFRef.current = Math.min(32, stepsPFRef.current + 1);
-        }
-
-        const solver = solverRef.current;
-        const r3d    = rend3DRef.current;
-        const met    = metricsRef.current;
-        const psys   = particleRef.current;
-        if (!solver || !r3d) return;
-
-        const enc = deviceRef.current!.createCommandEncoder();
-
-        if (runningRef.current) {
-          const spf = stepsPFRef.current;
-          for (let s = 0; s < spf; s++) solver.step(enc);
-          frameRef.current += spf;
-
-          // Dispatch metrics every N steps
-          metricsStepRef.current += spf;
-          if (met && metricsStepRef.current >= METRICS_EVERY) {
-            metricsStepRef.current = 0;
-            met.dispatch(enc);
-            const snap = frameRef.current;
-            met.read().then(res => {
-              if (!res) return;
-              lastMetricsRef.current = res;
-              setMetricsHistory(h => {
-                const next = [...h, { step: snap, metrics: res }];
-                return next.length > HIST_MAX ? next.slice(next.length - HIST_MAX) : next;
-              });
-              // Accumulate power for direction sweep
-              const sw = sweepRef.current;
-              if (sw?.active) {
-                sw.powerAccum += res.reduce((s, m) => s + m.power, 0);
-                sw.powerCount++;
-              }
-              // ── Simple gradient-ascent yaw optimization ──────────
-              if (yawOptRef.current && res.length > 0) {
-                const farmPwr = res.reduce((s, m) => s + m.power, 0);
-                yawOptStep++;
-                if (yawOptStep === 1) {
-                  yawOptBasePwr = farmPwr;
-                } else if (yawOptStep >= 3) {
-                  // Accept yaw change only if power improved > 1%
-                  if (farmPwr < yawOptBasePwr * 0.99) {
-                    // Revert and try other direction
-                    yawSweepDir.current *= -1;
-                    solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current * 2 });
-                  } else {
-                    yawOptBasePwr = farmPwr;
-                    solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current });
-                  }
-                  yawOptTurbine = (yawOptTurbine + 1) % Math.max(res.length, 1);
-                  yawOptStep = 0;
-                }
-              }
-            });
-          }
-
-          // ── Direction sweep state machine ─────────────────────────────────
-          const sw = sweepRef.current;
-          if (sw?.active) {
-            sw.stepsDone += spf;
-            if (sw.stepsDone >= sw.totalSteps) {
-              const avgPower = sw.powerCount > 0 ? sw.powerAccum / sw.powerCount : 0;
-              sw.results.push({ dir: sw.dirs[sw.currentIdx], power: avgPower });
-              sw.currentIdx++;
-              sw.stepsDone  = 0;
-              sw.powerAccum = 0;
-              sw.powerCount = 0;
-              const progress = sw.currentIdx / sw.dirs.length;
-              setSweepProgress(progress);
-              if (sw.currentIdx >= sw.dirs.length) {
-                sw.active = false;
-                setSweepResults([...sw.results]);
-                solver.updateParams({ windDirectionDeg: windDirRef.current });
-                sweepRef.current = null;
-              } else {
-                solver.updateParams({ windDirectionDeg: sw.dirs[sw.currentIdx] });
-              }
-            }
-          }
-
-          // Particle advection every PARTICLE_EVERY render frames
-          if (psys) {
-            particleFrame.current++;
-            if (particleFrame.current >= PARTICLE_EVERY) {
-              particleFrame.current = 0;
-              psys.dispatch(enc);
-            }
-          }
-        }
-
-        r3d.render(enc, frameRef.current*0.016, windDirRef.current, windSpdRef.current*PHYS_TO_LAT, vizModeRef.current);
-        deviceRef.current!.queue.submit([enc.finish()]);
-        // (setStepCount is throttled above in the 500ms FPS timer block)
-      }
-      loop();
-    })().catch(e => setGpuError(String(e)));
-
-    return () => cancelAnimationFrame(rafRef.current);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ── Restart handler ───────────────────────────────────────────────────────
+  // ── Restart handler (destroys the old sim; loop keeps running on new refs) ─
   const handleRestart = useCallback(async () => {
     if (!deviceRef.current || !ctxRef.current) return;
-    cancelAnimationFrame(rafRef.current);
+    const genId = ++genRef.current;
+    setGpuError('');
     setReady(false); setRunning(false); runningRef.current = false;
-    solverRef.current  = null; rend3DRef.current  = null;
-    metricsRef.current = null; particleRef.current = null;
+    sweepRef.current = null;                // a restart kills any running sweep
+    destroySimObjects();
 
     const currentParams: Partial<SolverParams> = {
       windSpeed:           windSpeedMs * PHYS_TO_LAT,
@@ -412,98 +466,17 @@ export default function OffshoreWindFarmLab() {
       roughness,
       stabilityL,
     };
-    await startSim(deviceRef.current, ctxRef.current, solverType, domainIdx, currentParams);
-
-    // Re-start RAF loop
-    let lastFpsTime2 = performance.now(); let fpsFrames2 = 0;
-    function loop2() {
-      rafRef.current = requestAnimationFrame(loop2);
-      const now2 = performance.now(); fpsFrames2++;
-
-      // Inline canvas resize (no ResizeObserver, no ctx.configure)
-      {
-        const cv2 = canvasRef.current!;
-        const dpr2 = window.devicePixelRatio || 1;
-        const wW2  = Math.round(cv2.clientWidth  * dpr2);
-        const wH2  = Math.round(cv2.clientHeight * dpr2);
-        if (wW2 > 0 && wH2 > 0 && (cv2.width !== wW2 || cv2.height !== wH2)) {
-          cv2.width  = wW2;
-          cv2.height = wH2;
-        }
-      }
-
-      // Throttled UI state updates
-      if (now2 - lastFpsTime2 >= 500) {
-        setFps(Math.round(fpsFrames2*1000/(now2-lastFpsTime2)));
-        setStepCount(frameRef.current);
-        setStepsPerFrame(stepsPFRef.current);
-        fpsFrames2=0; lastFpsTime2=now2;
-      }
-
-      const solver2 = solverRef.current; const r3d2 = rend3DRef.current;
-      const met2 = metricsRef.current;   const psys2 = particleRef.current;
-      if (!solver2 || !r3d2) return;
-      const enc2 = deviceRef.current!.createCommandEncoder();
-      if (runningRef.current) {
-        const spf2 = stepsPFRef.current;
-        for (let s=0;s<spf2;s++) solver2.step(enc2);
-        frameRef.current += spf2;
-        metricsStepRef.current += spf2;
-        if (met2 && metricsStepRef.current >= METRICS_EVERY) {
-          metricsStepRef.current = 0; met2.dispatch(enc2);
-          const snap2 = frameRef.current;
-          met2.read().then(res2 => {
-            if (!res2) return;
-            lastMetricsRef.current = res2;
-            setMetricsHistory(h => { const n=[...h,{step:snap2,metrics:res2}]; return n.length>500?n.slice(n.length-500):n; });
-            const sw2 = sweepRef.current;
-            if (sw2?.active) {
-              sw2.powerAccum += res2.reduce((s, m) => s + m.power, 0);
-              sw2.powerCount++;
-            }
-          });
-        }
-        // ── Direction sweep (loop2) ──────────────────────────────────────────
-        const sw2 = sweepRef.current;
-        if (sw2?.active) {
-          sw2.stepsDone += spf2;
-          if (sw2.stepsDone >= sw2.totalSteps) {
-            const avgPower = sw2.powerCount > 0 ? sw2.powerAccum / sw2.powerCount : 0;
-            sw2.results.push({ dir: sw2.dirs[sw2.currentIdx], power: avgPower });
-            sw2.currentIdx++;
-            sw2.stepsDone  = 0;
-            sw2.powerAccum = 0;
-            sw2.powerCount = 0;
-            setSweepProgress(sw2.currentIdx / sw2.dirs.length);
-            if (sw2.currentIdx >= sw2.dirs.length) {
-              sw2.active = false;
-              setSweepResults([...sw2.results]);
-              solver2.updateParams({ windDirectionDeg: windDirRef.current });
-              sweepRef.current = null;
-            } else {
-              solver2.updateParams({ windDirectionDeg: sw2.dirs[sw2.currentIdx] });
-            }
-          }
-        }
-        if (psys2) {
-          particleFrame.current++;
-          if (particleFrame.current >= PARTICLE_EVERY) { particleFrame.current=0; psys2.dispatch(enc2); }
-        }
-      }
-      r3d2.render(enc2,frameRef.current*0.016,windDirRef.current,windSpdRef.current*PHYS_TO_LAT,vizModeRef.current);
-      deviceRef.current!.queue.submit([enc2.finish()]);
-      // (setStepCount throttled above in 500ms block)
+    try {
+      await startSim(deviceRef.current, ctxRef.current, solverType, domainIdx, currentParams, genId);
+    } catch (e) {
+      if (genRef.current === genId) setGpuError(String(e));
     }
-    loop2();
   }, [solverType, domainIdx, windSpeedMs, windDir, ti, cs, wakeStrength, yawOffset,
-      coriolisF, roughness, stabilityL, startSim]);
+      coriolisF, roughness, stabilityL, startSim, destroySimObjects]);
 
-  const vizModeRef = useRef(vizMode);
-  useEffect(() => { vizModeRef.current = vizMode; }, [vizMode]);
-
-  // ── Direction sweep start callback ────────────────────────────────────────
-  const startSweep = useCallback((nDirs: number, stepsPerDir: number) => {
-    if (!solverRef.current) return;
+  // ── Direction sweep start callback (returns false if no solver yet) ──────
+  const startSweep = useCallback((nDirs: number, stepsPerDir: number): boolean => {
+    if (!solverRef.current) return false;
     const dirs = Array.from({ length: nDirs }, (_, i) => Math.round(i * 360 / nDirs));
     setSweepResults(null);
     setSweepProgress(0);
@@ -513,6 +486,7 @@ export default function OffshoreWindFarmLab() {
       powerAccum: 0, powerCount: 0, results: [],
     };
     solverRef.current.updateParams({ windDirectionDeg: dirs[0] });
+    return true;
   }, []);
 
   // ── Canvas resize: checked inline at the start of each RAF frame ────────────
@@ -530,6 +504,8 @@ export default function OffshoreWindFarmLab() {
   useEffect(()=>{ upd({coriolisF});                           }, [coriolisF, upd]);
   useEffect(()=>{ upd({roughness});                           }, [roughness, upd]);
   useEffect(()=>{ upd({stabilityL});                          }, [stabilityL, upd]);
+  // Keep particle seeding/speed colour in sync with the wind (reseeds on dir change)
+  useEffect(()=>{ particleRef.current?.setWind(windSpeedMs * PHYS_TO_LAT, windDir); }, [windSpeedMs, windDir]);
 
   // ── Mouse handlers ────────────────────────────────────────────────────────
   const onMouseDown  = useCallback((e:React.MouseEvent)=>{
@@ -610,7 +586,7 @@ export default function OffshoreWindFarmLab() {
             else if (key === 'stabilityL')           setStabilityL(value);
           }}
           onSolverChange={t => { setSolverType(t); }}
-          onStepsChange={n => setStepsPerFrame(n)}
+          onStepsChange={n => { manualSpfRef.current = true; stepsPFRef.current = n; setStepsPerFrame(n); }}
           onDomainChange={i => { customTurbinesRef.current = null; setDomainIdx(i); }}
           onRestart={handleRestart}
         />
@@ -654,8 +630,9 @@ export default function OffshoreWindFarmLab() {
               </button>
             </Section>
             <Section title="Performance">
-              <Slider label="Steps/frame" value={stepsPerFrame} min={1} max={32} step={1} digits={0} onChange={setStepsPerFrame} />
-              <p className="text-[10px] text-slate-500 mt-1">Auto-tunes to maintain 50 fps</p>
+              <Slider label="Steps/frame" value={stepsPerFrame} min={1} max={32} step={1} digits={0}
+                onChange={n => { manualSpfRef.current = true; stepsPFRef.current = n; setStepsPerFrame(n); }} />
+              <p className="text-[10px] text-slate-500 mt-1">Auto-tunes to maintain 50 fps until you set it manually</p>
             </Section>
             <Section title="Yaw Optimization">
               <button
@@ -750,6 +727,10 @@ export default function OffshoreWindFarmLab() {
                 windSpeedMs={windSpeedMs} windDirDeg={windDir} solverType={solverType}
                 domainLabel={preset.label} roughness={roughness} stabilityL={stabilityL}
                 coriolisF={coriolisF} stepCount={stepCount} fps={fps}
+                onCaptureSnapshot={async () => {
+                  const r = rend3DRef.current;
+                  return r ? r.captureSnapshot() : '';
+                }}
               />
             )}
             <Era5Importer

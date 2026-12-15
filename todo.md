@@ -90,3 +90,50 @@
 
 **Files to modify**: `src/components/TurbineLayoutEditor.tsx`  
 **Files to create** (optional): `src/data/layoutPresets.ts`
+
+---
+
+# Review — Full Code Review Fixes (2026-12-15)
+
+All review findings implemented. `tsc --noEmit` ✅, `vite build` ✅, all 5 WGSL
+shaders validated with Naga (`cargo wgsl`) ✅. Not yet run in a real GPU browser —
+visual/physics behaviour (wake strength with the new actuator normalisation,
+TRT τ₀=0.53) should be spot-checked in Chrome.
+
+## Phase 0 — stability
+- `destroy()` on both solvers, `SolverMetrics`, `Renderer3D`, `ParticleSystem`;
+  called on restart/unmount (previously every Restart leaked ~760 MB on Large)
+- Single RAF loop + generation token (no more duplicate `loop`/`loop2` zombie
+  loops); auto-yaw now survives restarts; restart failures surface via
+  `setGpuError` instead of a silent black screen; StrictMode-safe init
+- D3Q19 uniform ring actually rotates (was dead code — all batched steps saw
+  the final `time`); D3Q19 shader compilation check added; `uncapturederror` surfaced
+- `SolverMetrics.read()` never wedges/rejects; 0-turbine dispatch guarded;
+  metrics attributed to dispatch-time sweep/gen; sweep cleared on restart
+- Deleted dead code: `volumeRenderer`, `turbineRenderer`, `wakeIsoSurfaces`,
+  `sliceRenderer.wgsl` (contained the shader twice), 4 stub solver `.wgsl`s
+
+## Phase 1 — quick wins
+- Periodic-seam z off-by-one (`gid.z` → wrapped `sz`); turbulence RMS normalisation 0.87 → 0.57
+- Wake slices composite front-to-back for downward rays; XZ slices honour viz mode;
+  chronological particle trails (no teleport streaks); disc interior/nacelle entry fixes
+- Particles advect on accumulated solver time (sub-stepped RK2), wind-aware reseeding,
+  live `uRef`; wake-panel deficit normalised by lattice uRef
+- Panels draw correctly when opened late (`open` in effect deps); >8 turbines plotted
+  with cycling colours; deferred object-URL revokes; ERA5 spread `RangeError` fixed
+
+## Phase 2 — physics
+- Direction-aware BCs: flow axis = inflow/outflow, lateral axis periodic (both shaders);
+  ground/sky precedence at corners; non-equilibrium-extrapolation inflow
+- Guo forcing (BGK + TRT ± split, half-force velocity): delivered momentum = F exactly
+  (was ω·F, ~15× solver-dependent)
+- Actuator normalisation: integrated thrust = ½·Ct·A·u², scales ∝ R², matches metrics
+- TRT: τ₀=0.53, ω₋ derived from clamped τ₊ ⇒ Λ=3/16 exact (was unreachable at τ₀=0.504)
+- Metrics sampled on the disc plane ⊥ disc normal, axial component (was hub-height x–y slice, |u|)
+- Shared log-law + Monin-Obukhov ψm profile in TS init and WGSL; hub height via params
+  (17th field) instead of hardcoded 24 cells; strain one-sided at faces
+
+## Known remaining items
+- Smagorinsky strain still from un-streamed `fIn` neighbours (race-free, one-step lag) — documented in code
+- Report snapshot uses GPU readback (`Renderer3D.captureSnapshot`); verify in Chrome
+- `plan.md` still references the deleted stub files (historical doc, harmless)

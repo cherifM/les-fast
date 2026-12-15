@@ -11,7 +11,7 @@ struct Camera {
   up_time:  vec4<f32>,   // 32-47: up.xyz, simTime
   fwd_wdir: vec4<f32>,   // 48-63: forward.xyz, windDirRad
   grid_spd: vec4<f32>,   // 64-79: nx,ny,nz,windSpeedLat (all f32)
-  turb_pad: vec4<f32>,   // 80-95: turbineCount,0,0,0
+  turb_pad: vec4<f32>,   // 80-95: turbineCount, vizMode, 0, 0
 };
 
 struct TurbineV {
@@ -23,6 +23,7 @@ struct TurbineV {
 @group(0) @binding(1) var<storage, read>   fluidMacro: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read>   turbinesBuf:array<TurbineV>;
 @group(0) @binding(3) var<storage, read>   particleBuf:array<vec4<f32>>;  // N_PAR*TRAIL × vec4
+@group(0) @binding(4) var<storage, read>   headBuf:    array<u32>;        // ring head per particle
 
 const N_PAR:  u32 = 64u;
 const TRAIL:  u32 = 12u;
@@ -124,10 +125,35 @@ fn qCriterionZ(xy: vec2<f32>, iz: u32) -> f32 {
   return o12*o12 - s12*s12 - 0.5*(dudx*dudx + dvdy*dvdy);
 }
 
+// XZ-plane analogues for the vertical slices: ωy = ∂u/∂z − ∂w/∂x, 2D Q in XZ
+fn vorticityY(xz: vec2<f32>, iy: u32) -> f32 {
+  let xp = sampleXZ(xz + vec2<f32>(1.0, 0.0), iy);
+  let xm = sampleXZ(xz + vec2<f32>(-1.0,0.0), iy);
+  let zp = sampleXZ(xz + vec2<f32>(0.0, 1.0), iy);
+  let zm = sampleXZ(xz + vec2<f32>(0.0,-1.0), iy);
+  let dudz = (zp.y - zm.y) * 0.5;
+  let dwdx = (xp.w - xm.w) * 0.5;
+  return abs(dudz - dwdx);
+}
+
+fn qCriterionXZ(xz: vec2<f32>, iy: u32) -> f32 {
+  let xp = sampleXZ(xz + vec2<f32>(1.0, 0.0), iy);
+  let xm = sampleXZ(xz + vec2<f32>(-1.0,0.0), iy);
+  let zp = sampleXZ(xz + vec2<f32>(0.0, 1.0), iy);
+  let zm = sampleXZ(xz + vec2<f32>(0.0,-1.0), iy);
+  let dudx = (xp.y - xm.y) * 0.5;
+  let dwdz = (zp.w - zm.w) * 0.5;
+  let dudz = (zp.y - zm.y) * 0.5;
+  let dwdx = (xp.w - xm.w) * 0.5;
+  let s13  = 0.5*(dudz + dwdx);
+  let o13  = 0.5*(dudz - dwdx);
+  return o13*o13 - s13*s13 - 0.5*(dudx*dudx + dwdz*dwdz);
+}
+
 // ── Turbine geometry ──────────────────────────────────────────
-fn hitTurbines(ro: vec3<f32>, rd: vec3<f32>) -> vec2<f32> {
-  // returns (t, geomId): geomId 1=tower, 2=nacelle, 3=disc, 4=blade
-  var best = vec2<f32>(1e9, 0.0);
+fn hitTurbines(ro: vec3<f32>, rd: vec3<f32>) -> vec3<f32> {
+  // returns (t, geomId, turbineIdx): geomId 1=tower, 2=nacelle, 3=disc, 4=blade
+  var best = vec3<f32>(1e9, 0.0, 0.0);
   let nt   = u32(cam.turb_pad.x);
 
   for (var i = 0u; i < nt; i = i + 1u) {
@@ -151,18 +177,20 @@ fn hitTurbines(ro: vec3<f32>, rd: vec3<f32>) -> vec2<f32> {
       if (t2 > 0.1) {
         let ph = ro.z + rd.z*t2;
         if (ph >= 0.0 && ph <= tb.hubHeight + 2.0 && t2 < best.x) {
-          best = vec2<f32>(t2, 1.0);
+          best = vec3<f32>(t2, 1.0, f32(i));
         }
       }
     }
 
-    // --- Nacelle (box test via projected sphere) ---
-    let nacL = hub + dn * 3.0;
-    let nacR = hub - dn * 3.0;
-    let dtN  = nacL - ro; let tN = dot(dtN, rd);
-    let cnN  = ro + rd*tN - 0.5*(nacL+nacR);
-    if (tN > 0.1 && tN < best.x && length(cnN) < 2.5) {
-      best = vec2<f32>(tN, 2.0);
+    // --- Nacelle (sphere test; use entry distance, not closest approach) ---
+    let dtN  = hub - ro; let tN = dot(dtN, rd);
+    let cnN  = ro + rd*tN - hub;
+    let dN2  = dot(cnN, cnN);
+    if (tN > 0.1 && dN2 < 6.25) {
+      let tEntry = tN - sqrt(6.25 - dN2);
+      if (tEntry > 0.1 && tEntry < best.x) {
+        best = vec3<f32>(tEntry, 2.0, f32(i));
+      }
     }
 
     // --- Rotor disc (thin disc intersection) ---
@@ -174,7 +202,6 @@ fn hitTurbines(ro: vec3<f32>, rd: vec3<f32>) -> vec2<f32> {
         let r  = length(hp);
         if (r < tb.radius) {
           // Blades: 3 blades × 120°, each ±0.22 rad wide
-          let ang = atan2(hp.z, length(hp - dot(hp,dn)*dn));
           let simT = cam.up_time.w * 0.003;   // slow blade spin
           let a0 = fract(simT) * 6.283;
           let a1 = fract(simT + 0.333) * 6.283;
@@ -185,9 +212,9 @@ fn hitTurbines(ro: vec3<f32>, rd: vec3<f32>) -> vec2<f32> {
             abs(fract((radHp - a1)/(6.283)+0.5)-0.5)),
             abs(fract((radHp - a2b)/(6.283)+0.5)-0.5));
           if (bl * 6.283 < 0.22) {
-            best = vec2<f32>(tD2, 4.0);
-          } else if (r > tb.radius*0.85) {
-            best = vec2<f32>(tD2, 3.0);  // rim
+            best = vec3<f32>(tD2, 4.0, f32(i));   // blade
+          } else {
+            best = vec3<f32>(tD2, 3.0, f32(i));   // disc interior + rim
           }
         }
       }
@@ -263,17 +290,14 @@ fn oceanCol(hp: vec2<f32>) -> vec3<f32> {
     hitDist = tHit.x;
     let gid   = tHit.y;
     let hp    = ro + rd * tHit.x;
-    // Geometry normal
+    // Geometry normal (turbine index packed in tHit.z)
     var n = vec3<f32>(0.0, 0.0, 1.0);
-    if (gid == 1.0) {   // tower: cylindrical normal
-      n = normalize(vec3<f32>(hp.x - turbinesBuf[0].x, hp.y - turbinesBuf[0].y, 0.0));
-      // find which turbine we hit
-      let nt = u32(cam.turb_pad.x);
-      for (var ti = 0u; ti < nt; ti++) {
-        let tb = turbinesBuf[ti];
-        let d2 = (hp.x-tb.x)*(hp.x-tb.x) + (hp.y-tb.y)*(hp.y-tb.y);
-        if (d2 < 4.0) { n = normalize(vec3<f32>(hp.x-tb.x, hp.y-tb.y, 0.0)); }
-      }
+    let hitTb = turbinesBuf[u32(tHit.z)];
+    if (gid == 1.0) {   // tower: cylindrical normal about the hit turbine
+      n = normalize(vec3<f32>(hp.x - hitTb.x, hp.y - hitTb.y, 0.0));
+    } else if (gid == 3.0 || gid == 4.0) {   // disc/blade: disc normal
+      let wd2 = cam.fwd_wdir.w + radians(hitTb.yawDeg);
+      n = vec3<f32>(-sin(wd2), -cos(wd2), 0.0);
     }
     let sunDir = normalize(vec3<f32>(-0.6, 0.3, 1.0));
     let diff   = max(dot(n, sunDir), 0.0);
@@ -298,7 +322,10 @@ fn oceanCol(hp: vec2<f32>) -> vec3<f32> {
   var wakeRGB = vec3<f32>(0.0);
   var wakeTr  = 1.0;
 
-  for (var si = 0; si < NSLICES; si = si + 1) {
+  // Front-to-back compositing: nearest slice first. Looking down (rd.z<0)
+  // the nearest slices are the highest z, so iterate in reverse.
+  for (var k = 0; k < NSLICES; k = k + 1) {
+    let si = select(k, NSLICES - 1 - k, rd.z < 0.0);
     let zS = (f32(si) + 0.5) / f32(NSLICES) * NZ;
     if (abs(rd.z) < 0.0005) { continue; }
     let tS = (zS - ro.z) / rd.z;
@@ -360,14 +387,34 @@ fn oceanCol(hp: vec2<f32>) -> vec3<f32> {
         vpos.z < 0.5 || vpos.z >= f32(domNz()) - 0.5) { continue; }
 
     let iy = u32(clamp(yS, 0.0, NY - 1.001));
-    let m  = sampleXZ(vec2<f32>(vpos.x, vpos.z), iy);
+    let vposXZ = vec2<f32>(vpos.x, vpos.z);
+    let m  = sampleXZ(vposXZ, iy);
     let def = 1.0 - length(m.yzw) / max(uRef(), 0.0001);
 
-    if (def > 0.018) {
-      let wc    = wakeCol(def);
-      let alpha = clamp((def - 0.018) * 6.0, 0.0, 0.9) * 0.25;
-      wakeRGB  += wakeTr * alpha * wc;
-      wakeTr   *= 1.0 - alpha;
+    // Honour the selected viz mode (was always deficit here)
+    var vSliceCol = vec3<f32>(0.0);
+    var vAlpha = 0.0;
+    if (vizMode < 0.5) {
+      if (def > 0.018) {
+        vSliceCol = wakeCol(def);
+        vAlpha = clamp((def - 0.018) * 6.0, 0.0, 0.9) * 0.25;
+      }
+    } else if (vizMode < 1.5) {
+      let vort = vorticityY(vposXZ, iy) / vortScale;
+      if (vort > 0.05) {
+        vSliceCol = vortCol(vort * 0.5);
+        vAlpha = clamp((vort - 0.05) * 2.0, 0.0, 0.9) * 0.30;
+      }
+    } else {
+      let q = qCriterionXZ(vposXZ, iy) / (vortScale * vortScale) * 4.0;
+      if (q > 0.01) {
+        vSliceCol = qCol(clamp(q * 2.0, 0.0, 1.0));
+        vAlpha = clamp((q - 0.01) * 5.0, 0.0, 0.9) * 0.35;
+      }
+    }
+    if (vAlpha > 0.002) {
+      wakeRGB  += wakeTr * vAlpha * vSliceCol;
+      wakeTr   *= 1.0 - vAlpha;
     }
   }
 
@@ -379,10 +426,15 @@ fn oceanCol(hp: vec2<f32>) -> vec3<f32> {
   let tubeR  = 0.9;    // tube radius (lattice cells)
   let tubeR2 = tubeR * tubeR;
   for (var pi = 0u; pi < N_PAR; pi++) {
-    for (var ti2 = 0u; ti2 < TRAIL - 1u; ti2++) {
-      let p1 = particleBuf[pi * TRAIL + ti2].xyz;
-      let p2 = particleBuf[pi * TRAIL + ti2 + 1u].xyz;
-      let spd = particleBuf[pi * TRAIL + ti2].w;
+    // Chronological order: slot(age) = (head - age) mod TRAIL. Rendering in
+    // physical slot order drew a spurious segment across the ring wrap.
+    let head = headBuf[pi];
+    for (var age = 0u; age < TRAIL - 1u; age = age + 1u) {
+      let s1 = (head + TRAIL - age) % TRAIL;
+      let s2 = (head + TRAIL - age - 1u) % TRAIL;
+      let p1 = particleBuf[pi * TRAIL + s1].xyz;
+      let p2 = particleBuf[pi * TRAIL + s2].xyz;
+      let spd = particleBuf[pi * TRAIL + s1].w;
       if (spd < 0.0005) { continue; }
 
       // Reject if segment entirely behind ray
@@ -402,8 +454,7 @@ fn oceanCol(hp: vec2<f32>) -> vec3<f32> {
                       0.5,
                       abs(denom) < 0.0001);
       let sc = clamp((aoab + tc * abrd) / max(abab, 0.0001), 0.0, 1.0);
-      tc     = aord + abrd * sc - tc;  // recompute ray t for that sc
-      tc     = dot(p1 + sc * ab - ro, rd);  // correct t
+      tc     = dot(p1 + sc * ab - ro, rd);  // ray t at the closest segment point
 
       if (tc < 0.01 || tc > hitDist) { continue; }
       let closest = ro + rd * tc;
@@ -412,7 +463,7 @@ fn oceanCol(hp: vec2<f32>) -> vec3<f32> {
       if (d2 > tubeR2) { continue; }
 
       let alpha    = exp(-d2 / (0.35 * tubeR2));
-      let ageFade  = f32(TRAIL - 1u - ti2) / f32(TRAIL - 1u);
+      let ageFade  = 1.0 - f32(age) / f32(TRAIL - 1u);   // newest (age 0) brightest
       let a        = alpha * ageFade * 0.6;
 
       // Color: tip-vortex helix → vivid; inflow grid → blue-cyan
@@ -425,11 +476,14 @@ fn oceanCol(hp: vec2<f32>) -> vec3<f32> {
   }
 
   // ── Atmospheric haze (exponential distance fog) ───────────
-  let fogDist  = hitDist / max(f32(domNx()) + f32(domNy()), 1.0);
-  let fogDens  = 0.6;   // tune: 0=no fog, 1=full fog at far edge
-  let fogFrac  = 1.0 - exp(-fogDist * fogDist * fogDens);
-  let fogCol   = skyCol(rd) * 0.7 + vec3<f32>(0.55, 0.65, 0.75) * 0.3;
-  col = mix(col, fogCol, clamp(fogFrac, 0.0, 0.5));
+  // Skip for sky pixels (hitDist still at the 1e8 sentinel).
+  if (hitDist < 1e7) {
+    let fogDist  = hitDist / max(f32(domNx()) + f32(domNy()), 1.0);
+    let fogDens  = 0.6;   // tune: 0=no fog, 1=full fog at far edge
+    let fogFrac  = 1.0 - exp(-fogDist * fogDist * fogDens);
+    let fogCol   = skyCol(rd) * 0.7 + vec3<f32>(0.55, 0.65, 0.75) * 0.3;
+    col = mix(col, fogCol, clamp(fogFrac, 0.0, 0.5));
+  }
 
   // Simple gamma + tone-map
   col = col / (col + 0.8);

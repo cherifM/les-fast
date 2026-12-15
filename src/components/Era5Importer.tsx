@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import WindRose, { type WindRecord } from './WindRose';
 
 interface Props {
@@ -86,7 +86,8 @@ function calcStats(records: WindRecord[]) {
   if (!records.length) return null;
   const n = records.length;
   const meanSpd = records.reduce((s, r) => s + r.speed, 0) / n;
-  const maxSpd  = Math.max(...records.map(r => r.speed));
+  let maxSpd = 0;
+  for (const r of records) if (r.speed > maxSpd) maxSpd = r.speed;   // avoid spread RangeError on huge files
   // Vectorial mean direction
   const sinSum = records.reduce((s, r) => s + Math.sin(r.dir * Math.PI / 180), 0);
   const cosSum = records.reduce((s, r) => s + Math.cos(r.dir * Math.PI / 180), 0);
@@ -113,10 +114,17 @@ export default function Era5Importer({ onApply, onRecords }: Props) {
 
   const stats = useMemo(() => calcStats(records), [records]);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
   const processFile = useCallback((file: File) => {
     setError('');
     const reader = new FileReader();
     reader.onload = e => {
+      if (!mountedRef.current) return;
       const text = e.target?.result as string;
       const { records: recs, level: lv, error: err } = parseEra5Csv(text);
       if (err) { setError(err); return; }
@@ -124,11 +132,13 @@ export default function Era5Importer({ onApply, onRecords }: Props) {
       setLevel(lv);
       onRecords?.(recs);
     };
+    reader.onerror = () => { if (mountedRef.current) setError('Failed to read file.'); };
     reader.readAsText(file);
-  }, []);
+  }, [onRecords]);
 
   const onFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
+    e.target.value = '';   // allow re-selecting the same file
     if (f) processFile(f);
   };
 

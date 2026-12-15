@@ -4,8 +4,8 @@ import type { WindRecord } from './WindRose';
 export interface SweepResult { dir: number; power: number; }
 
 interface Props {
-  /** Callback to start a new sweep; called by button press */
-  onStartSweep: (nDirs: number, stepsPerDir: number) => void;
+  /** Callback to start a new sweep; return false if it could not start */
+  onStartSweep: (nDirs: number, stepsPerDir: number) => boolean;
   /** Results from the completed sweep, null if not yet run */
   sweepResults: SweepResult[] | null;
   /** 0–1 progress while sweep is running */
@@ -134,12 +134,13 @@ export default function DirectionSweep({
   // Clear running state once results land (sweep finished).
   useEffect(() => { if (sweepResults) setStarted(false); }, [sweepResults]);
 
-  // Redraw polar chart when results update
+  // Redraw polar chart when results update (and when the panel opens —
+  // the canvas is only mounted while open)
   useEffect(() => {
     if (canvasRef.current && sweepResults?.length) {
       polarChart(canvasRef.current, sweepResults, SIZE);
     }
-  }, [sweepResults]);
+  }, [sweepResults, open]);
 
   // Direction-weighted AEP (only if ERA5 data + sweep available)
   const dirAep = useMemo(() => {
@@ -197,7 +198,7 @@ export default function DirectionSweep({
         </div>
       ) : (
         <button
-          onClick={() => { setStarted(true); onStartSweep(nDirs, stepsPerDir); }}
+          onClick={() => { if (onStartSweep(nDirs, stepsPerDir)) setStarted(true); }}
           disabled={isRunning}
           className="w-full py-1.5 mb-2 rounded text-[11px] font-semibold border bg-purple-500/20 border-purple-500/50 text-purple-300 hover:bg-purple-500/30 disabled:opacity-40">
           ▶ Run {nDirs}-direction sweep (~{Math.round(nDirs * stepsPerDir / 30)} s GPU time)

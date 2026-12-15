@@ -102,10 +102,10 @@ export default function MetricsChart({ history, turbines, uRef, visible }: Props
         }
       }
 
-      // Plot each turbine
-      const N = Math.min(turbines.length, COLORS.length);
+      // Plot each turbine (colours cycle if there are more than COLORS.length)
+      const N = turbines.length;
       for (let t = 0; t < N; t++) {
-        ctx.strokeStyle = COLORS[t];
+        ctx.strokeStyle = COLORS[t % COLORS.length];
         ctx.lineWidth   = 1.5;
         ctx.beginPath();
         let first = true;
@@ -121,14 +121,13 @@ export default function MetricsChart({ history, turbines, uRef, visible }: Props
         ctx.stroke();
       }
 
-      // Legend (turbine 0 only for now)
-      if (N <= 4) {
-        for (let t = 0; t < N; t++) {
-          const lx = PAD.l + 8 + t * 60;
-          ctx.fillStyle = COLORS[t];
-          ctx.fillRect(lx, PAD.t + 4, 20, 3);
-          ctx.fillText(`T${t+1}`, lx + 24, PAD.t + 10);
-        }
+      // Legend (wrapped rows if many turbines)
+      for (let t = 0; t < N; t++) {
+        const lx = PAD.l + 8 + (t % 8) * 60;
+        const ly = PAD.t + 4 + Math.floor(t / 8) * 14;
+        ctx.fillStyle = COLORS[t % COLORS.length];
+        ctx.fillRect(lx, ly, 20, 3);
+        ctx.fillText(`T${t+1}`, lx + 24, ly + 6);
       }
     };
 
@@ -157,9 +156,9 @@ export default function MetricsChart({ history, turbines, uRef, visible }: Props
       <canvas ref={velRef}    width={320} height={160} className="rounded" />
     <div className="text-xs text-gray-500 self-center min-w-[130px] leading-5">
         <div className="text-gray-400 font-bold mb-1">Convergence</div>
-        {turbines.slice(0,8).map((_, i) => (
+        {turbines.map((_, i) => (
           <div key={i} className="flex items-center gap-1">
-            <span className="inline-block w-3 h-0.5" style={{background:COLORS[i]}}></span>
+            <span className="inline-block w-3 h-0.5" style={{background:COLORS[i % COLORS.length]}}></span>
             <span>T{i+1}</span>
           </div>
         ))}
@@ -179,9 +178,11 @@ export default function MetricsChart({ history, turbines, uRef, visible }: Props
           const csv  = [hdr, ...rows].join('\n');
           const blob = new Blob([csv], {type:'text/csv'});
           const a    = document.createElement('a');
-          a.href     = URL.createObjectURL(blob);
+          const url  = URL.createObjectURL(blob);
+          a.href     = url;
           a.download = `lbm_metrics.csv`;
           a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
         }}
         className="mt-2 w-full py-0.5 rounded border border-gray-600 bg-gray-800 hover:bg-gray-700 text-gray-300 text-[11px]"
       >⬇ CSV</button>

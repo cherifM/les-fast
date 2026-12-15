@@ -106,7 +106,7 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
     });
 
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-  }, [turbines, selected, nx, ny]);
+  }, [turbines, selected, nx, ny, open]);   // `open`: canvas only mounts when shown
 
   // ── Pointer helpers ────────────────────────────────────────────────────────
   const getCanvasPos = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -163,6 +163,7 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
 
   const onContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    if (turbines.length <= 1) return;   // keep at least one turbine (0-turbine dispatches are invalid)
     const { px, py } = getCanvasPos(e);
     const hit = hitTest(px, py);
     if (hit >= 0) {
@@ -172,7 +173,7 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
   };
 
   const deleteSelected = () => {
-    if (selected === null) return;
+    if (selected === null || turbines.length <= 1) return;
     setTurbines(ts => ts.filter((_, i) => i !== selected));
     setSelected(null);
   };
@@ -212,7 +213,7 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
           <span className="text-yellow-400">T{selected + 1} selected</span>
         )}
         <div className="flex-1" />
-        <button disabled={selected === null} onClick={deleteSelected}
+        <button disabled={selected === null || turbines.length <= 1} onClick={deleteSelected}
           className="px-2 py-0.5 rounded text-[11px] border border-red-500/40 text-red-400 hover:bg-red-500/20 disabled:opacity-30">
           🗑 Delete
         </button>
@@ -223,9 +224,10 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
       </div>
 
       <button
+        disabled={turbines.length === 0}
         onClick={() => { onApplyLayout(turbines); setOpen(false); }}
-        className="w-full py-1.5 rounded text-[11px] font-semibold border bg-emerald-500/20 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30">
-        ✓ Apply Layout & Restart
+        className="w-full py-1.5 rounded text-[11px] font-semibold border bg-emerald-500/20 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40">
+        ✓ Apply Layout &amp; Restart
       </button>
     </div>
   );

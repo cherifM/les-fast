@@ -25,11 +25,16 @@ A real-time, browser-based Large Eddy Simulation (LES) of an offshore wind farm 
 
 | Boundary | Type |
 |----------|------|
-| West (x=0) | Turbulent inflow equilibrium (log-law + fluctuations) |
-| East (x=NX) | Zero-gradient (Neumann) outlet |
-| North/South (y) | Periodic |
+| Flow-axis upstream face | Turbulent inflow: log-law + fluctuations, non-equilibrium extrapolation (reduced acoustic reflection) |
+| Flow-axis downstream face | Zero-gradient (Neumann) outlet |
+| Lateral faces | Periodic |
 | Bottom (z=0) | Full bounce-back (no-slip) |
 | Top (z=NZ) | Free-slip specular reflection |
+
+The horizontal boundary roles follow the wind direction: the dominant wind axis
+gets the inflow/outlet faces and the lateral axis is periodic, so arbitrary wind
+directions (and the direction sweep) are physically consistent. Ground/sky walls
+take precedence at corners.
 
 ### Visualisation
 
@@ -140,17 +145,21 @@ f_out[q] = f[q] - ω⁺·(f_sym - f_eq_sym) - ω⁻·(f_asym - f_eq_asym)
 ```
 
 where:
-- **ω⁺** = 1/τ⁺ is determined by the Smagorinsky viscosity (τ⁺ = 0.504 + 3·ν_SGS)
-- **ω⁻** = 1/τ⁻, with magic parameter Λ = (τ⁺−½)(τ⁻−½) = 3/16
+- **ω⁺** = 1/τ⁺ is determined by the Smagorinsky viscosity (τ⁺ = 0.53 + 3·ν_SGS, clamped to [0.53, 1.96])
+- **ω⁻** = 1/τ⁻, with magic parameter Λ = (τ⁺−½)(τ⁻−½) = 3/16, derived from the *clamped* τ⁺ so the pair satisfies Λ exactly at every cell
 
-The magic parameter eliminates grid-scale oscillations and improves boundary-condition accuracy.
+The magic parameter eliminates grid-scale oscillations and improves boundary-condition accuracy. Body forces (actuator line + Coriolis) use **Guo forcing** — source `(1−ω/2)·G` split into TRT ± modes with the half-force velocity — so the delivered momentum is exactly **F** in both solvers.
 
 ### Actuator Line Method (ALM)
 
-Each turbine has 3 blades × 8 radial segments = 24 Gaussian force points:
+Each turbine has 3 blades × 8 radial segments = 24 Gaussian force points. Force
+magnitudes are normalised so the integrated thrust equals ½·Ct·A·u_disc²
+(annulus weight 2rΔr/R² per blade segment, unit-integral Gaussian
+(2π)^1.5·σ_axial·σ_ε²), and scale ∝ R² across domain presets:
 
 ```
-F_axial = -½ · Ct_eff · kernel(r,z) · tipLoss(r/R) · |u_disc| · u_disc
+F_seg   = ½ · Ct_eff · A · u_disc² · tipLoss(r/R) · (2·r·Δr/R²)/3
+F_axial = -wakeStrength · F_seg · kernel / ((2π)^1.5 · σ_axial · σ_ε²)
 F_tang  = F_axial · 0.08 · (r/R)          (wake rotation)
 ```
 

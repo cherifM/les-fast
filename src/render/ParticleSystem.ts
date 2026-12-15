@@ -15,13 +15,15 @@ export class ParticleSystem {
   private ppBuffer!:   GPUBuffer;
 
   trailBuffer!: GPUBuffer;   // read by scene3D fragment shader
-  private headBuffer!:  GPUBuffer;
+  headBuffer!:  GPUBuffer;   // ring-buffer head per particle (read by scene3D)
   private seedBuffer!:  GPUBuffer;
 
   private macroBuffer: GPUBuffer;
   private turbines:    Turbine[];
   private nx: number; private ny: number; private nz: number;
   private uRef: number;
+  private windDirDeg: number;
+  private seedData: Float32Array | null = null;
 
   constructor(
     device:      GPUDevice,
@@ -29,12 +31,32 @@ export class ParticleSystem {
     nx: number, ny: number, nz: number,
     uRef:        number,
     turbines:    Turbine[] = [],
+    windDirDeg:  number = 270,
   ) {
     this.device      = device;
     this.macroBuffer = macroBuffer;
     this.nx = nx; this.ny = ny; this.nz = nz;
     this.uRef        = uRef;
     this.turbines    = turbines;
+    this.windDirDeg  = windDirDeg;
+  }
+
+  /** Free GPU buffers owned by this system. Safe to call more than once. */
+  destroy() {
+    for (const b of [this.trailBuffer, this.headBuffer, this.seedBuffer, this.ppBuffer]) {
+      try { b?.destroy(); } catch { /* already destroyed */ }
+    }
+  }
+
+  /** Update wind speed/direction; reseeds particles when direction changes. */
+  setWind(uRefLat: number, windDirDeg: number) {
+    this.uRef = uRefLat;
+    if (Math.abs(windDirDeg - this.windDirDeg) > 1 && this.seedBuffer) {
+      this.windDirDeg = windDirDeg;
+      this._writeSeeds();
+    } else {
+      this.windDirDeg = windDirDeg;
+    }
   }
 
   async initialise() {
@@ -100,8 +122,14 @@ export class ParticleSystem {
     });
   }
 
-  dispatch(enc: GPUCommandEncoder) {
-    this._uploadParams();
+  /**
+   * Advect particles by `dtSteps` accumulated solver steps (sub-stepped in
+   * the shader), so streaklines stay locked to the simulated flow time
+   * regardless of frame rate / adaptive steps-per-frame.
+   */
+  dispatch(enc: GPUCommandEncoder, dtSteps = 1, uRefLat?: number) {
+    if (uRefLat !== undefined) this.uRef = uRefLat;
+    this._uploadParams(dtSteps);
     const pass = enc.beginComputePass({ label: 'advect-particles' });
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.bindGroup);
@@ -111,70 +139,81 @@ export class ParticleSystem {
 
   // ── Private helpers ──────────────────────────────────────────
 
+  /** Wind flow vector (unit, +x = eastward flow for 270° FROM direction). */
+  private _windVec(): [number, number] {
+    const a = this.windDirDeg * Math.PI / 180;
+    return [-Math.sin(a), -Math.cos(a)];
+  }
+
+  /** Inflow-grid seed for particle i: on the upstream plane ⊥ wind vector. */
+  private _gridSeed(i: number): [number, number, number] {
+    const [wx, wy] = this._windVec();
+    const gy = i % 8; const gz = Math.floor(i / 8);
+    const laneZ = 3 + (gz + 0.5) / 4 * (this.nz - 6);
+    // Walk from domain centre backwards along -wind to just inside the
+    // upstream face (2-cell margin), then offset along the lateral vector.
+    const tx = Math.abs(wx) > 1e-4 ? (this.nx / 2 - 2) / Math.abs(wx) : Infinity;
+    const ty = Math.abs(wy) > 1e-4 ? (this.ny / 2 - 2) / Math.abs(wy) : Infinity;
+    const tBack = Math.min(tx, ty) * 0.98;
+    const ux = this.nx / 2 - wx * tBack;
+    const uy = this.ny / 2 - wy * tBack;
+    const lx = -wy, ly = wx;                                   // lateral unit vector
+    const halfLat = (Math.abs(lx) * this.nx + Math.abs(ly) * this.ny) / 2;
+    const off = ((gy + 0.5) / 8 - 0.5) * 2 * halfLat * 0.9;
+    const x = Math.max(2, Math.min(this.nx - 3, ux + lx * off));
+    const y = Math.max(2, Math.min(this.ny - 3, uy + ly * off));
+    return [x, y, laneZ];
+  }
+
   private _writeSeeds() {
     const data = new Float32Array(N_PAR * 4);
-
-    // Half: helical tip-vortex seeds at rotor tips (just behind the disc)
-    const nBlades = 3;
-    const nTurb   = this.turbines.length;
+    const [wx, wy] = this._windVec();
+    const nTurb = this.turbines.length;
     let p = 0;
+
     if (nTurb > 0) {
-      for (let b = 0; b < nBlades && p < N_HELIX; b++) {
-        for (let ti = 0; ti < nTurb && p < N_HELIX; ti++, p++) {
-          const t     = this.turbines[ti];
-          const angle = (b / nBlades) * 2 * Math.PI;
-          // Seed at blade tip, slightly downwind (+1 cell)
-          data[p*4+0] = t.x + 1.5;
-          data[p*4+1] = t.y + t.radius * Math.cos(angle);
-          data[p*4+2] = t.hubHeight + t.radius * Math.sin(angle);
-          data[p*4+3] = 0;
-        }
+      // Half: helical tip-vortex seeds at rotor tips, slightly downwind of
+      // the disc along the actual wind vector. Extra rounds use rotated
+      // angles so filled slots are not exact duplicates.
+      while (p < N_HELIX) {
+        const ti = p % nTurb;
+        const round = Math.floor(p / nTurb);
+        const b = round % 3;
+        const t = this.turbines[ti];
+        const angle = (b / 3) * 2 * Math.PI + Math.floor(round / 3) * 0.9;
+        // Radial direction in the disc plane (tangent1 ∝ (-wy, wx) for yaw 0)
+        const rx = -wy, ry = wx;
+        data[p*4+0] = t.x + t.radius * Math.cos(angle) * rx + wx * 1.5;
+        data[p*4+1] = t.y + t.radius * Math.cos(angle) * ry + wy * 1.5;
+        data[p*4+2] = t.hubHeight + t.radius * Math.sin(angle);
+        data[p*4+3] = 0;
+        p++;
+      }
+    } else {
+      // No turbines: every particle gets an inflow-grid seed
+      while (p < N_HELIX) {
+        const [sx, sy, sz] = this._gridSeed(p);
+        data[p*4+0] = sx; data[p*4+1] = sy; data[p*4+2] = sz; data[p*4+3] = 0;
+        p++;
       }
     }
 
-    // Fill remaining from tip-helix with more angles
-    while (p < N_HELIX) {
-      const src = data.slice((p % Math.max(nBlades * nTurb, 1)) * 4,
-                             (p % Math.max(nBlades * nTurb, 1) + 1) * 4);
-      data[p*4+0] = src[0]; data[p*4+1] = src[1]; data[p*4+2] = src[2];
-      p++;
-    }
-
-    // Rest: 8×4 grid in YZ inflow plane at x=4
     for (let gi = 0; gi < N_GRID; gi++, p++) {
-      const gy = gi % 8; const gz = Math.floor(gi / 8);
-      data[p*4+0] = 4;
-      data[p*4+1] = (gy + 0.5) / 8 * this.ny;
-      data[p*4+2] = 3 + (gz + 0.5) / (N_GRID / 8) * (this.nz - 6);
-      data[p*4+3] = 0;
+      const [sx, sy, sz] = this._gridSeed(gi);
+      data[p*4+0] = sx; data[p*4+1] = sy; data[p*4+2] = sz; data[p*4+3] = 0;
     }
 
+    this.seedData = data;
     this.device.queue.writeBuffer(this.seedBuffer, 0, data);
   }
 
   private _initTrail() {
-    const seed = new Float32Array(N_PAR * 4);
-    this._writeSeeds();  // re-read written seeds for initialisation
-    // Read the seeds back via a new buffer (can't map staging in initialise flow)
-    // Instead, just init all trail to a reasonable position
+    // Seeds were just written by _writeSeeds(); initialise every trail slot
+    // at its particle's seed (speed 0 → renderer skips until particles move).
+    const seeds = this.seedData ?? new Float32Array(N_PAR * 4);
     const trailData = new Float32Array(N_PAR * TRAIL * 4);
-    const gridY = 8; const gridZ = 8;
     for (let pi = 0; pi < N_PAR; pi++) {
-      let sx: number, sy: number, sz: number;
-      if (pi < N_HELIX && this.turbines.length > 0) {
-        const ti    = pi % this.turbines.length;
-        const b     = Math.floor(pi / this.turbines.length) % 3;
-        const angle = (b / 3) * 2 * Math.PI;
-        const t     = this.turbines[ti];
-        sx = t.x + 1.5;
-        sy = t.y + t.radius * Math.cos(angle);
-        sz = t.hubHeight + t.radius * Math.sin(angle);
-      } else {
-        const gi = pi - N_HELIX;
-        const gy = gi % gridY; const gz = Math.floor(gi / gridY);
-        sx = 4; sy = (gy + 0.5) / gridY * this.ny;
-        sz = 3 + (gz + 0.5) / (N_GRID / gridY) * (this.nz - 6);
-      }
+      const sx = seeds[pi*4+0], sy = seeds[pi*4+1], sz = seeds[pi*4+2];
       for (let t = 0; t < TRAIL; t++) {
         const s = (pi * TRAIL + t) * 4;
         trailData[s+0] = sx; trailData[s+1] = sy; trailData[s+2] = sz; trailData[s+3] = 0;
@@ -184,11 +223,13 @@ export class ParticleSystem {
     this.device.queue.writeBuffer(this.headBuffer,  0, new Uint32Array(N_PAR));
   }
 
-  private _uploadParams() {
-    const d = new Float32Array(8);
+  private _ppArray = new Float32Array(8);
+  private _uploadParams(dtSteps = 0.5) {
+    const d = this._ppArray;
     d[0] = this.nx; d[1] = this.ny; d[2] = this.nz;
-    d[3] = 0.5;     // advection dt
+    d[3] = Math.max(dtSteps, 0.01);   // accumulated solver steps since last dispatch
     d[4] = this.uRef;
+    d[5] = d[6] = d[7] = 0;
     this.device.queue.writeBuffer(this.ppBuffer, 0, d);
   }
 }

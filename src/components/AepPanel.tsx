@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { MetricsSample } from './MetricsChart';
 import type { WindRecord } from './WindRose';
 
@@ -43,6 +43,8 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
   const [vmean,      setVmean]      = useState(8.5);   // site mean wind speed
   const [vRated,     setVRated]     = useState(12);    // rated wind speed
   const [nTurbines,  setNTurbines]  = useState(Math.max(turbines.length, 1));
+  // Re-sync when the layout/domain changes the turbine count
+  useEffect(() => { setNTurbines(Math.max(turbines.length, 1)); }, [turbines.length]);
   const [showPanel,  setShowPanel]  = useState(false);
   const [distMode,   setDistMode]   = useState<'rayleigh' | 'era5'>('rayleigh');
 

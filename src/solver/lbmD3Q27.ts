@@ -1,5 +1,6 @@
 import shaderCode from './lbmD3Q27.wgsl?raw';
-export { PHYS_TO_LAT, type SolverParams, type Turbine } from './lbmD3Q19';
+export { PHYS_TO_LAT, inflowProfileScale, type SolverParams, type Turbine } from './lbmD3Q19';
+import { inflowProfileScale } from './lbmD3Q19';
 
 // D3Q27 velocity tables — must match lbmD3Q27.wgsl exactly
 const Q = 27;
@@ -42,9 +43,19 @@ export class LbmD3Q27Solver {
   private slot = 0;
 
   constructor(device: GPUDevice, params: SolverParams, turbines: Turbine[]) {
+    if (params.dx !== 1 || params.dt !== 1) {
+      throw new Error(`LbmD3Q27Solver requires dx=dt=1 (got dx=${params.dx}, dt=${params.dt})`);
+    }
     this.device   = device;
     this.params   = params;
     this.turbines = turbines;
+  }
+
+  /** Free all GPU buffers owned by this solver. Safe to call more than once. */
+  destroy() {
+    for (const b of [this.fA, this.fB, this.macro, this.paramsBuffer, this.turbineBuffer]) {
+      try { b?.destroy(); } catch { /* already destroyed */ }
+    }
   }
 
   async initialise() {
@@ -108,9 +119,12 @@ export class LbmD3Q27Solver {
     const rad  = windDirectionDeg * Math.PI / 180;
     const data = new Float32Array(nx * ny * nz * Q);
 
+    const hubCells = this.params.hubHeight ?? nz * 0.5;
+    const z0       = this.params.roughness ?? 0.5;
+    const L        = this.params.stabilityL ?? 0;
     for (let iz = 0; iz < nz; iz++) {
-      const z      = Math.max(iz * dx, 0.5);
-      const uScale = windSpeed * Math.pow(z / (24 * dx), 0.14);
+      // Same log-law + stability profile the WGSL inflow imposes (no spin-up shock)
+      const uScale = windSpeed * inflowProfileScale(iz * dx, hubCells, z0, L);
       const uxBase = -uScale * Math.sin(rad);
       const uyBase = -uScale * Math.cos(rad);
       const damp   = Math.min(iz / 6.0, 1.0);
@@ -146,7 +160,7 @@ export class LbmD3Q27Solver {
 
   uploadParams(offset = 0) {
     const p = this.params;
-    const d = new Float32Array(16);
+    const d = new Float32Array(17);
     d[0]=p.nx; d[1]=p.ny; d[2]=p.nz; d[3]=p.dx;
     d[4]=p.dt; d[5]=p.windSpeed; d[6]=p.windDirectionDeg; d[7]=p.turbulenceIntensity;
     d[8]=p.smagorinskyCs; d[9]=p.wakeStrength; d[10]=this.turbines.length; d[11]=this.time;
@@ -154,6 +168,7 @@ export class LbmD3Q27Solver {
     d[13]=p.coriolisF  ?? 0;
     d[14]=p.roughness  ?? 0.5;
     d[15]=p.stabilityL ?? 0;
+    d[16]=p.hubHeight  ?? p.nz * 0.5;
     // Slot 0 is the canonical copy read by external consumers (metrics);
     // per-step writes target rotating slots via the `offset` argument.
     this.device.queue.writeBuffer(this.paramsBuffer, offset, d);

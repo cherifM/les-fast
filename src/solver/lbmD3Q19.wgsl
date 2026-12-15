@@ -11,6 +11,7 @@ struct Params {
   coriolisF:  f32,   // Coriolis parameter f=2Ω sin(lat) in lattice units
   roughness:  f32,   // roughness length z0 in lattice cells
   stabilityL: f32,   // Monin-Obukhov length: >0 stable, <0 unstable, 0 neutral
+  hubHeight:  f32,   // hub/reference height in cells for the log-law profile
 };
 
 struct Turbine {
@@ -64,11 +65,25 @@ fn windVector() -> vec3<f32> {
   return vec3<f32>(-sin(a), -cos(a), 0.0);
 }
 
+// Monin-Obukhov ψm (integrated Businger-Dyer φm); mirrors psiM() in lbmD3Q19.ts
+fn psiM(zeta: f32) -> f32 {
+  if (zeta > 0.0) { return -5.0 * zeta; }                 // stable: φm = 1+5ζ
+  let x = pow(max(1.0 - 16.0 * zeta, 0.0), 0.25);         // unstable
+  return 2.0*log((1.0+x)*0.5) + log((1.0+x*x)*0.5) - 2.0*atan(x) + 1.5707963;
+}
 fn inflowSpeed(iz: u32) -> f32 {
   let z0   = max(params.roughness, 0.1);
   let z    = max(f32(iz) * params.dx, z0 * 1.01);
-  let zRef = 24.0 * params.dx;
-  return params.windSpeed * log(z / z0) / max(log(zRef / z0), 0.001);
+  var zRef = params.hubHeight * params.dx;        // reference = hub height
+  if (zRef < z0 * 1.01) { zRef = params.nz * 0.5 * params.dx; }
+  var psiZ = 0.0; var psiRef = 0.0;
+  if (abs(params.stabilityL) >= 0.5) {            // stability correction to the mean profile
+    psiZ   = psiM(z / params.stabilityL);
+    psiRef = psiM(zRef / params.stabilityL);
+  }
+  let num = log(z / z0) - psiZ;
+  let den = max(log(zRef / z0) - psiRef, 0.001);
+  return params.windSpeed * num / den;
 }
 
 fn stabilityFactor(iz: f32) -> f32 {
@@ -118,12 +133,12 @@ fn turbFluc(iy: f32, iz: f32, t: f32) -> vec3<f32> {
   let v3 = sin(0.524*iy + 0.262*iz + 0.031*ft + 5.15)  * 0.12;
   let w3 = sin(0.524*iy + 0.524*iz + 0.025*ft + 4.71)  * 0.10;
 
-  let u_ = u1 + u2 + u3;   // amplitude ≈ ±0.87 → normalise
+  let u_ = u1 + u2 + u3;   // RMS ≈ 0.57 → normalise so RMS fluctuation = TI·U0
   let v_ = v1 + v2 + v3;
   let w_ = w1 + w2 + w3;
 
   let stabMod = stabilityFactor(iz);
-  return (ti * U0 * damp * stabMod / 0.87) * vec3<f32>(u_, v_, w_);
+  return (ti * U0 * damp * stabMod / 0.57) * vec3<f32>(u_, v_, w_);
 }
 
 // ── Actuator Line Method (ALM) — rotating 3-blade rotor ───────
@@ -168,8 +183,16 @@ fn actuatorForce(pos: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
         let F2      = 3.0*(1.0-frac) / max(2.0*frac*frac, 0.001);
         let tipLoss = (2.0/3.14159) * acos(clamp(exp(-F2), 0.0, 1.0));
         let uDisc   = dot(u, discNorm);
-        let fAxial  = -0.5*ctEff*params.wakeStrength*kernel*tipLoss
-                    * max(uDisc,0.0)*uDisc * (1.0/24.0);
+        // Normalised actuator-line force: total thrust = ½·Ct·A·u² with the
+        // annulus weight (2·r·Δr/R²)/3 per blade segment, spread over cells by
+        // the unit-integral Gaussian (2π)^1.5·σA·σE². Integrated thrust now
+        // scales ∝ R² and matches the metrics thrust definition.
+        let drSeg  = tb.radius / 8.0;
+        let segW   = tipLoss * (2.0 * rSeg * drSeg / max(tb.radius*tb.radius, 0.001)) / 3.0;
+        let area   = 3.14159 * tb.radius * tb.radius;
+        let fSeg   = 0.5 * ctEff * area * max(uDisc, 0.0) * uDisc * segW;
+        let gaussN = 15.7496 * sigA * sigEps * sigEps;   // (2π)^1.5 σA σE²
+        let fAxial = -params.wakeStrength * fSeg * kernel / gaussN;
         let bladeRad = normalize(cos(angle)*tangent1 + sin(angle)*tangent2);
         let tangDir  = normalize(cross(discNorm, bladeRad));
         force += fAxial * discNorm + (fAxial * 0.08 * rSeg / max(tb.radius,1.0)) * tangDir;
@@ -200,10 +223,14 @@ fn computeStrainMag(gid: vec3<u32>) -> f32 {
   let uxp = velocityFromFin(xp,gid.y,gid.z); let uxm = velocityFromFin(xm,gid.y,gid.z);
   let uyp = velocityFromFin(gid.x,yp,gid.z); let uym = velocityFromFin(gid.x,ym,gid.z);
   let uzp = velocityFromFin(gid.x,gid.y,zp); let uzm = velocityFromFin(gid.x,gid.y,zm);
-  let i2  = 0.5 / params.dx;
-  let dudx=(uxp.x-uxm.x)*i2; let dudy=(uyp.x-uym.x)*i2; let dudz=(uzp.x-uzm.x)*i2;
-  let dvdx=(uxp.y-uxm.y)*i2; let dvdy=(uyp.y-uym.y)*i2; let dvdz=(uzp.y-uzm.y)*i2;
-  let dwdx=(uxp.z-uxm.z)*i2; let dwdy=(uyp.z-uym.z)*i2; let dwdz=(uzp.z-uzm.z)*i2;
+  // One-sided differences at faces: divide by the actual index spacing (1 at a
+  // face, 2 in the interior) instead of always halving.
+  let ix = 1.0 / (max(f32(xp) - f32(xm), 1.0) * params.dx);
+  let iy = 1.0 / (max(f32(yp) - f32(ym), 1.0) * params.dx);
+  let iz = 1.0 / (max(f32(zp) - f32(zm), 1.0) * params.dx);
+  let dudx=(uxp.x-uxm.x)*ix; let dudy=(uyp.x-uym.x)*iy; let dudz=(uzp.x-uzm.x)*iz;
+  let dvdx=(uxp.y-uxm.y)*ix; let dvdy=(uyp.y-uym.y)*iy; let dvdz=(uzp.y-uzm.y)*iz;
+  let dwdx=(uxp.z-uxm.z)*ix; let dwdy=(uyp.z-uym.z)*iy; let dwdz=(uzp.z-uzm.z)*iz;
   let s11=dudx; let s22=dvdy; let s33=dwdz;
   let s12=0.5*(dudy+dvdx); let s13=0.5*(dudz+dwdx); let s23=0.5*(dvdz+dwdy);
   let ts = 2.0*(s11*s11+s22*s22+s33*s33 + 2.0*(s12*s12+s13*s13+s23*s23));
@@ -211,12 +238,38 @@ fn computeStrainMag(gid: vec3<u32>) -> f32 {
 }
 
 fn smagorinskyTau(strainMag: f32) -> f32 {
-  // Lower base viscosity: ν_mol = (τ₀-0.5)/3 = 0.004/3 ≈ 0.00133 → Re≫1
-  let tau0  = 0.504;
+  // Base viscosity ν_mol = (τ₀-0.5)/3 = 0.01 (τ₀=0.53 keeps the D3Q27 TRT
+  // magic parameter Λ=3/16 reachable; both solvers share this floor).
+  let tau0  = 0.53;
   let cs    = params.smagorinskyCs;
   let nuSgs = cs * cs * params.dx * params.dx * strainMag;
   // τ_eff = τ₀ + 3·ν_SGS  (standard Smagorinsky-LBM relation)
   return tau0 + 3.0 * nuSgs;
+}
+
+// ── Guo forcing source (dt=1) ───────────────────────────────────
+// G_i = w_i·[(c_i-u)/cs² + (c_i·u)c_i/cs⁴]·F, cs²=1/3. Added to the collision
+// as (1-ω/2)·G, which delivers exactly F of momentum per step when the
+// equilibrium is evaluated at the half-force velocity u+F/(2ρ).
+fn guoSource(q: u32, u: vec3<f32>, F: vec3<f32>) -> f32 {
+  let ci = vec3<f32>(f32(cxi(q)), f32(cyi(q)), f32(czi(q)));
+  return weight(q) * (3.0 * dot(ci - u, F) + 9.0 * dot(ci, u) * dot(ci, F));
+}
+
+// Inflow population: equilibrium at the target velocity plus the
+// non-equilibrium part extrapolated from the first interior cell.
+// (Pure-equilibrium inflow reflects acoustic waves; this reduces that.)
+fn inflowPop(q: u32, interiorCell: u32, uInf: vec3<f32>) -> f32 {
+  var rhoI = 0.0; var uI = vec3<f32>(0.0);
+  for (var qq = 0u; qq < Q; qq++) {
+    let fq = fIn[fIdx(interiorCell, qq)];
+    rhoI += fq;
+    uI += fq * vec3<f32>(f32(cxi(qq)), f32(cyi(qq)), f32(czi(qq)));
+  }
+  rhoI = max(rhoI, 0.001);
+  uI = uI / rhoI;
+  return equilibrium(q, rhoI, uInf)
+       + (fIn[fIdx(interiorCell, q)] - equilibrium(q, rhoI, uI));
 }
 
 // ── Main compute ──────────────────────────────────────────────
@@ -226,6 +279,12 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
   let cell = cellIndex(gid.x, gid.y, gid.z);
 
+  // Direction-aware horizontal boundaries: the flow axis (dominant wind
+  // component) gets inflow/outflow faces; the lateral axis is periodic.
+  // Ground/sky walls take precedence at corners.
+  let wv    = windVector();
+  let flowX = abs(wv.x) >= abs(wv.y);
+
   // ── Pull streaming ──────────────────────────────────────────
   var f: array<f32, 19>;
   for (var q = 0u; q < Q; q++) {
@@ -233,39 +292,64 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sy = i32(gid.y) - cyi(q);
     let sz = i32(gid.z) - czi(q);
 
-    if (sx < 0) {
-      // Inflow (west face): turbulent equilibrium with power-law profile
-      let uInf = inflowSpeed(gid.z) * windVector();
-      let turb = turbFluc(f32(gid.y), f32(gid.z), params.time);
-      f[q] = equilibrium(q, 1.0, uInf + turb);
-
-    } else if (sx >= i32(nx)) {
-      // Outlet (east face): zero-gradient Neumann
-      f[q] = fIn[fIdx(cellIndex(nx-1u, gid.y, gid.z), q)];
-
-    } else if (sy < 0) {
-      // South: periodic
-      f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, gid.z), q)];
-
-    } else if (sy >= i32(ny)) {
-      // North: periodic
-      f[q] = fIn[fIdx(cellIndex(u32(sx), 0u, gid.z), q)];
-
-    } else if (sz < 0) {
+    if (sz < 0) {
       // Ground (z=0): full bounce-back (no-slip)
       f[q] = fIn[fIdx(cell, oppositeDir(q))];
-
     } else if (sz >= i32(nz)) {
-      // Sky (z=NZ): free-slip specular reflection (FIXED: was copying wrong q)
-      let wallCell = cellIndex(u32(sx), u32(sy), nz-1u);
-      f[q] = fIn[fIdx(wallCell, zMirror(q))];
-
+      // Sky (z=NZ): free-slip specular reflection
+      let cx = u32(clamp(sx, 0, i32(nx) - 1));
+      let cy = u32(clamp(sy, 0, i32(ny) - 1));
+      f[q] = fIn[fIdx(cellIndex(cx, cy, nz-1u), zMirror(q))];
+    } else if (flowX) {
+      // sz is now guaranteed in [0, nz) — safe for periodic wraps below
+      if (sx < 0) {
+        if (wv.x > 0.0) {
+          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.y), f32(gid.z), params.time);
+          f[q] = inflowPop(q, cellIndex(0u, gid.y, gid.z), uInf);
+        } else {
+          f[q] = fIn[fIdx(cellIndex(nx-1u, gid.y, u32(sz)), q)];   // outflow (zero-gradient)
+        }
+      } else if (sx >= i32(nx)) {
+        if (wv.x > 0.0) {
+          f[q] = fIn[fIdx(cellIndex(nx-1u, gid.y, u32(sz)), q)];   // outflow
+        } else {
+          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.y), f32(gid.z), params.time);
+          f[q] = inflowPop(q, cellIndex(nx-1u, gid.y, gid.z), uInf);
+        }
+      } else if (sy < 0) {
+        f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, u32(sz)), q)];   // periodic
+      } else if (sy >= i32(ny)) {
+        f[q] = fIn[fIdx(cellIndex(u32(sx), 0u, u32(sz)), q)];      // periodic
+      } else {
+        f[q] = fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
+      }
     } else {
-      f[q] = fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
+      // Flow along ±y: y faces are inflow/outflow, x faces periodic
+      if (sy < 0) {
+        if (wv.y > 0.0) {
+          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.x), f32(gid.z), params.time);
+          f[q] = inflowPop(q, cellIndex(gid.x, 0u, gid.z), uInf);
+        } else {
+          f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, u32(sz)), q)];
+        }
+      } else if (sy >= i32(ny)) {
+        if (wv.y > 0.0) {
+          f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, u32(sz)), q)];
+        } else {
+          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.x), f32(gid.z), params.time);
+          f[q] = inflowPop(q, cellIndex(gid.x, ny-1u, gid.z), uInf);
+        }
+      } else if (sx < 0) {
+        f[q] = fIn[fIdx(cellIndex(nx-1u, u32(sy), u32(sz)), q)];   // periodic
+      } else if (sx >= i32(nx)) {
+        f[q] = fIn[fIdx(cellIndex(0u, u32(sy), u32(sz)), q)];      // periodic
+      } else {
+        f[q] = fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
+      }
     }
   }
 
-  // ── Macroscopic variables ───────────────────────────────────
+  // ── Macroscopic variables (pre-force) ─────────────────────────
   var rho = 0.0; var u = vec3<f32>(0.0);
   for (var q = 0u; q < Q; q++) {
     rho += f[q];
@@ -274,22 +358,24 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   rho = max(rho, 0.001);
   u   = u / rho;
 
-  // ── Actuator-disc body force + Coriolis ─────────────────────
-  let pos      = vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z)) * params.dx;
+  // ── Body force (Guo) ──────────────────────────────────────────
+  let pos = vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z)) * params.dx;
   let fCor     = params.coriolisF;
   let coriolis = vec3<f32>(fCor * u.y, -fCor * u.x, 0.0);
-  u           += params.dt * (actuatorForce(pos, u) + coriolis) / rho;
+  let Fvec     = actuatorForce(pos, u) + coriolis;
+  let uHalf    = u + Fvec * (0.5 * params.dt / rho);   // half-force velocity
 
   // ── Smagorinsky SGS ─────────────────────────────────────────
   let SM    = computeStrainMag(gid);
-  let tau   = smagorinskyTau(SM);
-  let omega = clamp(1.0 / tau, 0.51, 1.96);
+  let tau   = clamp(smagorinskyTau(SM), 0.53, 1.96);
+  let omega = 1.0 / tau;
 
-  // ── BGK collision ────────────────────────────────────────────
+  // ── BGK collision with Guo forcing ───────────────────────────
   for (var q = 0u; q < Q; q++) {
-    let feq = equilibrium(q, rho, u);
-    fOut[fIdx(cell, q)] = f[q] - omega * (f[q] - feq);
+    let feq = equilibrium(q, rho, uHalf);
+    fOut[fIdx(cell, q)] = f[q] - omega * (f[q] - feq)
+                        + (1.0 - omega * 0.5) * guoSource(q, u, Fvec);
   }
 
-  fluidMacro[cell] = vec4<f32>(rho, u.x, u.y, u.z);
+  fluidMacro[cell] = vec4<f32>(rho, uHalf.x, uHalf.y, uHalf.z);
 }

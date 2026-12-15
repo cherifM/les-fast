@@ -21,7 +21,27 @@ export type SolverParams = {
   coriolisF?:          number;   // 2Ω sin(lat) in lattice units (default 0)
   roughness?:          number;   // roughness length z0 in lattice cells (default 0.5)
   stabilityL?:         number;   // Monin-Obukhov length in cells; >0 stable (default 0=neutral)
+  hubHeight?:          number;   // reference (hub) height in cells for the log-law profile (default nz*0.5)
 };
+
+// ── Shared ABL inflow profile (log-law + Monin-Obukhov ψm) ────
+// Must mirror inflowSpeed()/psiM() in both WGSL shaders.
+export function psiM(zeta: number): number {
+  if (zeta > 0) return -5 * zeta;                    // stable (Businger-Dyer, φm=1+5ζ)
+  const x = Math.pow(1 - 16 * zeta, 0.25);           // unstable
+  return 2 * Math.log((1 + x) / 2) + Math.log((1 + x * x) / 2) - 2 * Math.atan(x) + Math.PI / 2;
+}
+/** Wind-speed scale at height z (cells) relative to the hub-height reference. */
+export function inflowProfileScale(zCells: number, hubCells: number, roughness: number, stabilityL: number): number {
+  const z0 = Math.max(roughness, 0.1);
+  const z  = Math.max(zCells, z0 * 1.01);
+  const zRef = Math.max(hubCells, z0 * 1.01);
+  const L = Math.abs(stabilityL) < 0.5 ? 0 : stabilityL;
+  const psi = (zz: number) => (L === 0 ? 0 : psiM(zz / L));
+  const num = Math.log(z / z0) - psi(z);
+  const den = Math.max(Math.log(zRef / z0) - psi(zRef), 0.001);
+  return num / den;
+}
 
 export type Turbine = {
   x:         number;   // lattice index
@@ -72,9 +92,21 @@ export class LbmD3Q19Solver {
   private slot = 0;
 
   constructor(device: GPUDevice, params: SolverParams, turbines: Turbine[]) {
+    // WGSL assumes lattice units (dx=dt=1); fail loudly instead of silently
+    // producing wrong forces if that ever changes.
+    if (params.dx !== 1 || params.dt !== 1) {
+      throw new Error(`LbmD3Q19Solver requires dx=dt=1 (got dx=${params.dx}, dt=${params.dt})`);
+    }
     this.device   = device;
     this.params   = params;
     this.turbines = turbines;
+  }
+
+  /** Free all GPU buffers owned by this solver. Safe to call more than once. */
+  destroy() {
+    for (const b of [this.fA, this.fB, this.macro, this.paramsBuffer, this.turbineBuffer]) {
+      try { b?.destroy(); } catch { /* already destroyed */ }
+    }
   }
 
   async initialise() {
@@ -118,16 +150,19 @@ export class LbmD3Q19Solver {
     this.uploadParams();
     this.uploadTurbines();
     this._initDistributions();
-    this._buildPipeline();
+    await this._buildPipeline();
   }
 
   // ── Compute pipeline & bind groups ───────────────────────────
 
-  private _buildPipeline() {
+  private async _buildPipeline() {
     const shaderModule = this.device.createShaderModule({
       label: 'lbm-shader',
       code:  shaderCode,
     });
+    const info = await shaderModule.getCompilationInfo();
+    const errors = info.messages.filter(m => m.type === 'error');
+    if (errors.length) throw new Error(`D3Q19 shader error: ${errors[0].message} (line ${errors[0].lineNum})`);
 
     const bgl = this.device.createBindGroupLayout({
       label: 'lbm-bgl',
@@ -178,12 +213,13 @@ export class LbmD3Q19Solver {
     const data   = new Float32Array(nCells * Q);
 
     const ti = this.params.turbulenceIntensity;
+    const hubCells = this.params.hubHeight ?? nz * 0.5;
+    const z0       = this.params.roughness ?? 0.5;
+    const L        = this.params.stabilityL ?? 0;
 
     for (let iz = 0; iz < nz; iz++) {
-      // Power-law vertical profile (α = 0.14)
-      const z      = Math.max(iz * dx, 0.5);
-      const hubH   = 24 * dx;
-      const uScale = windSpeed * Math.pow(z / hubH, 0.14);
+      // Same log-law + stability profile the WGSL inflow imposes (no spin-up shock)
+      const uScale = windSpeed * inflowProfileScale(iz * dx, hubCells, z0, L);
       const uxBase = -uScale * Math.sin(rad);
       const uyBase = -uScale * Math.cos(rad);
 
@@ -232,7 +268,7 @@ export class LbmD3Q19Solver {
 
   uploadParams(offset = 0) {
     const p    = this.params;
-    const data = new Float32Array(16);
+    const data = new Float32Array(17);
     data[ 0] = p.nx;
     data[ 1] = p.ny;
     data[ 2] = p.nz;
@@ -249,7 +285,10 @@ export class LbmD3Q19Solver {
     data[13] = p.coriolisF  ?? 0;
     data[14] = p.roughness  ?? 0.5;
     data[15] = p.stabilityL ?? 0;
-    this.device.queue.writeBuffer(this.paramsBuffer, 0, data);
+    data[16] = p.hubHeight  ?? p.nz * 0.5;
+    // Slot 0 is the canonical copy read by external consumers (metrics);
+    // per-step writes target rotating slots via the `offset` argument.
+    this.device.queue.writeBuffer(this.paramsBuffer, offset, data);
   }
 
   uploadTurbines() {
@@ -274,12 +313,13 @@ export class LbmD3Q19Solver {
 
   step(commandEncoder: GPUCommandEncoder) {
     this.time += 1;
-    this.uploadParams(); // refresh time (+ any live param changes)
+    const off = this.slot * LbmD3Q19Solver.SLOT;
+    this.uploadParams(off); // write this step's time to its own ring slot
 
     const { nx, ny, nz } = this.params;
     const pass = commandEncoder.beginComputePass({ label: 'lbm-step' });
     pass.setPipeline(this.pipeline);
-    pass.setBindGroup(0, this.ping ? this.bgA : this.bgB);
+    pass.setBindGroup(0, this.ping ? this.bgA : this.bgB, [off]);
     pass.dispatchWorkgroups(
       Math.ceil(nx / 8),
       Math.ceil(ny / 8),
@@ -288,5 +328,6 @@ export class LbmD3Q19Solver {
     pass.end();
 
     this.ping = !this.ping;
+    this.slot = (this.slot + 1) % LbmD3Q19Solver.RING;
   }
 }

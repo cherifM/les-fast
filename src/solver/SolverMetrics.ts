@@ -47,6 +47,9 @@ export class SolverMetrics {
     }));
 
     const mod = this.device.createShaderModule({ label: 'metrics-shader', code: shaderCode });
+    const info = await mod.getCompilationInfo();
+    const errs = info.messages.filter(m => m.type === 'error');
+    if (errs.length) throw new Error(`metricsShader error: ${errs[0].message} (line ${errs[0].lineNum})`);
     const bgl = this.device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
@@ -66,13 +69,21 @@ export class SolverMetrics {
         { binding: 0, resource: { buffer: macroBuffer } },
         { binding: 1, resource: { buffer: turbineBuffer } },
         { binding: 2, resource: { buffer: this.metricsGPU } },
-        { binding: 3, resource: { buffer: paramsBuffer } },
+        // Explicit 68-byte slot-0 view (17 × f32 Params) — never bind the whole ring
+        { binding: 3, resource: { buffer: paramsBuffer, offset: 0, size: 68 } },
       ],
     });
   }
 
+  /** Free GPU buffers owned by this metrics object (borrowed solver buffers excluded). */
+  destroy() {
+    try { this.metricsGPU?.destroy(); } catch { /* already destroyed */ }
+    for (const b of this.staging) { try { b?.destroy(); } catch { /* already destroyed */ } }
+  }
+
   /** Dispatch metrics compute pass (call inside an existing encoder). */
   dispatch(enc: GPUCommandEncoder) {
+    if (this.turbines.length === 0) return;   // zero-workgroup dispatch is a validation error
     // Write into the staging slot that is NOT the most recently read one; if it is
     // still mapped by an in-flight read(), skip this sample rather than corrupt the
     // command buffer (which would drop the frame's render and flicker the screen).
@@ -94,17 +105,21 @@ export class SolverMetrics {
     const slot = this.latestSlot;
     if (slot < 0 || this.inFlight[slot]) return null;
     this.inFlight[slot] = true;
+    const buf = this.staging[slot];
+    let mapped = false;
     try {
-      const buf = this.staging[slot];
       await buf.mapAsync(GPUMapMode.READ);
+      mapped = true;
       const raw   = new Float32Array(buf.getMappedRange());
       const result: TurbineMetrics[] = [];
       for (let i = 0; i < this.turbines.length; i++) {
         result.push({ uDisc: raw[i*4], power: raw[i*4+1], thrust: raw[i*4+2] });
       }
-      buf.unmap();
       return result;
+    } catch {
+      return null;   // device lost / map failure: skip this sample, never wedge the slot
     } finally {
+      if (mapped) { try { buf.unmap(); } catch { /* already unmapped */ } }
       this.inFlight[slot] = false;
     }
   }

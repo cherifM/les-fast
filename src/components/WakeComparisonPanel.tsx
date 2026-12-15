@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useEffect, useState } from 'react';
 import type { MetricsSample } from './MetricsChart';
-import type { Turbine } from '../solver/lbmD3Q19';
+import { PHYS_TO_LAT, type Turbine } from '../solver/lbmD3Q19';
 
 interface Props {
   turbines:    Turbine[];
@@ -71,14 +71,20 @@ export default function WakeComparisonPanel({ turbines, nx, ny, windSpeedMs, win
   const [kDecay, setKDecay]= useState(0.04);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Average measured deficit from LBM metrics (last N samples)
+  // Average measured deficit from LBM metrics (last N samples).
+  // uDisc is in lattice units — normalise by the lattice reference speed
+  // (previously used raw, which made the "sim" deficit ≈90% always).
   const measuredDeficits = useMemo(() => {
     if (!history.length) return null;
+    const uRefLat = Math.max(windSpeedMs * PHYS_TO_LAT, 1e-6);
     const last = history.slice(-50);
     return turbines.map((_, ti) =>
-      last.reduce((s, h) => s + (1 - (h.metrics[ti]?.uDisc ?? 1)), 0) / last.length
+      last.reduce((s, h) => {
+        const uD = h.metrics[ti]?.uDisc ?? uRefLat;
+        return s + Math.min(1, Math.max(0, 1 - uD / uRefLat));
+      }, 0) / last.length
     );
-  }, [history, turbines]);
+  }, [history, turbines, windSpeedMs]);
 
   const windRad = windDirDeg * Math.PI / 180;
 

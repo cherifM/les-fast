@@ -14,17 +14,26 @@ interface Props {
   coriolisF:       number;
   stepCount:       number;
   fps:             number;
+  /** GPU-readback snapshot (canvas.toDataURL is unreliable on WebGPU canvases) */
+  onCaptureSnapshot?: () => Promise<string>;
 }
 
 export default function ReportExporter({
   canvasRef, history, turbines, windSpeedMs, windDirDeg,
   solverType, domainLabel, roughness, stabilityL, coriolisF,
-  stepCount, fps,
+  stepCount, fps, onCaptureSnapshot,
 }: Props) {
 
-  const exportReport = useCallback(() => {
-    const canvas = canvasRef.current;
-    const imgSrc = canvas ? canvas.toDataURL('image/png') : '';
+  const exportReport = useCallback(async () => {
+    let imgSrc = '';
+    try {
+      imgSrc = onCaptureSnapshot ? await onCaptureSnapshot() : '';
+    } catch { imgSrc = ''; }
+    if (!imgSrc) {
+      // Fallback: best-effort (buffer may already have been cleared)
+      const canvas = canvasRef.current;
+      try { imgSrc = canvas ? canvas.toDataURL('image/png') : ''; } catch { imgSrc = ''; }
+    }
 
     // Build metrics CSV rows
     const nT = turbines.length;
@@ -155,9 +164,9 @@ export default function ReportExporter({
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a');
     a.href = url; a.download = `les_report_t${stepCount}.html`; a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);   // deferred: immediate revoke can cancel the download
   }, [canvasRef, history, turbines, windSpeedMs, windDirDeg,
-      solverType, domainLabel, roughness, stabilityL, coriolisF, stepCount, fps]);
+      solverType, domainLabel, roughness, stabilityL, coriolisF, stepCount, fps, onCaptureSnapshot]);
 
   return (
     <button

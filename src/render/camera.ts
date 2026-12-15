@@ -59,6 +59,9 @@ export class OrbitCamera {
     this._recompute();
   }
 
+  private _cachedBuf: ArrayBuffer | null = null;
+  private _cachedView: Float32Array | null = null;
+
   /**
    * Fills a 96-byte ArrayBuffer matching the WGSL Camera struct.
    * All fields are pure f32 — no u32 to avoid alignment traps.
@@ -82,7 +85,11 @@ export class OrbitCamera {
     turbCount: number,
     vizMode:   number = 0,   // 0=deficit, 1=vorticity, 2=Q-criterion
   ) {
-    const f = new Float32Array(buf);
+    if (this._cachedBuf !== buf || !this._cachedView) {
+      this._cachedBuf = buf;
+      this._cachedView = new Float32Array(buf);
+    }
+    const f = this._cachedView;
     const fovTan = Math.tan(this.fovY / 2);
     f[ 0] = this.eye[0];     f[ 1] = this.eye[1];     f[ 2] = this.eye[2];     f[ 3] = fovTan;
     f[ 4] = this.right[0];   f[ 5] = this.right[1];   f[ 6] = this.right[2];   f[ 7] = aspect;

@@ -69,24 +69,37 @@ fn advect_particles(@builtin(global_invocation_id) gid: vec3<u32>) {
   let cur      = trailBuf[p * TRAIL + curSlot];
   var pos      = cur.xyz;
 
-  // RK2 advection
-  let v1   = sampleVel(pos);
-  let mid  = pos + v1 * pp.dt * 0.5;
-  let v2   = sampleVel(mid);
-  pos     += v2 * pp.dt;
+  // RK2 advection with internal sub-steps: pp.dt is the accumulated solver
+  // time since the last dispatch, so sub-step at ≤0.5 cells of LBM time
+  // (capped at 32 sub-steps) to stay accurate/stable at any steps-per-frame.
+  let nSub = i32(clamp(pp.dt / 0.5, 1.0, 32.0));
+  let h    = pp.dt / f32(nSub);
+  var v2   = vec3<f32>(0.0);
+  for (var s = 0; s < nSub; s = s + 1) {
+    let v1  = sampleVel(pos);
+    let mid = pos + v1 * h * 0.5;
+    v2      = sampleVel(mid);
+    pos    += v2 * h;
+  }
 
-  // Out-of-bounds → reset to seed
+  // Out-of-bounds → reset to seed and invalidate the old trail (zero speed
+  // makes the renderer skip those segments instead of drawing a teleport
+  // streak from the pre-reset position to the seed).
   let nx = pp.nx; let ny = pp.ny; let nz = pp.nz;
   let oob = pos.x < 0.5 || pos.x > nx - 1.5
          || pos.y < 0.5 || pos.y > ny - 1.5
          || pos.z < 0.5 || pos.z > nz - 1.5;
+  var spd = length(v2) / max(pp.uRef, 0.0001);
   if (oob) {
     pos = seedBuf[p].xyz;
+    spd = 0.0;
+    for (var tt = 0u; tt < TRAIL; tt = tt + 1u) {
+      trailBuf[p * TRAIL + tt] = vec4<f32>(pos, 0.0);
+    }
   }
 
   // Write new position into next ring-buffer slot
   let newHead = (head + 1u) % TRAIL;
-  let spd     = length(v2) / max(pp.uRef, 0.0001);
   trailBuf[p * TRAIL + newHead] = vec4<f32>(pos, spd);
   headBuf[p]                    = newHead;
 }
