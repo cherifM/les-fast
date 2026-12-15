@@ -35,7 +35,7 @@ function detectColumns(headers: string[]): ColMap | null {
   return null;
 }
 
-function parseEra5Csv(text: string): { records: WindRecord[]; level: string; error?: string } {
+export function parseEra5Csv(text: string): { records: WindRecord[]; level: string; error?: string } {
   const lines = text.trim().split(/\r?\n/);
   if (lines.length < 2) return { records: [], level: '', error: 'File too short' };
 
@@ -82,7 +82,7 @@ function parseEra5Csv(text: string): { records: WindRecord[]; level: string; err
 
 // ── Stats helpers ─────────────────────────────────────────────────────────────
 
-function calcStats(records: WindRecord[]) {
+export function calcStats(records: WindRecord[]) {
   if (!records.length) return null;
   const n = records.length;
   const meanSpd = records.reduce((s, r) => s + r.speed, 0) / n;

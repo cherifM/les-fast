@@ -1,6 +1,11 @@
 # TODO — Planned Enhancements
 
-## 2. Weibull Distribution Fit to ERA5 Data
+## 2. Weibull Distribution Fit to ERA5 Data — DONE (2026-12-15)
+
+Implemented in `src/utils/weibull.ts` (MLE shape via Newton iteration, scale
+c=(mean v^k)^(1/k)) and wired into `AepPanel.tsx` as a third distribution mode
+(Rayleigh / Weibull / ERA5 histogram) showing fitted k/c. Unit tests in
+`tests/weibull.test.ts` (recovers k=2.3/c=9 from synthetic quantiles).
 
 **Goal**: Replace the fixed Rayleigh assumption (k=2) in `AepPanel.tsx` with a proper Weibull fit computed from the uploaded ERA5 records.
 
@@ -53,7 +58,12 @@
 
 ---
 
-## 4. Turbine Layout Export / Import as JSON
+## 4. Turbine Layout Export / Import as JSON — DONE (2026-12-15)
+
+Implemented in `src/data/layoutPresets.ts` (presets `grid_5x2`, `staggered_3x3`
+(8 turbines — offset middle column), `cluster_3`; versioned JSON serialise +
+validated/scaled parse) with UI in `TurbineLayoutEditor.tsx` (preset dropdown,
+⬇/⬆ JSON buttons). Unit tests in `tests/layout.test.ts`.
 
 **Goal**: Allow users to save their custom turbine layouts to a JSON file and reload them in a future session, or share layouts between users.
 
@@ -137,3 +147,20 @@ TRT τ₀=0.53) should be spot-checked in Chrome.
 - Smagorinsky strain still from un-streamed `fIn` neighbours (race-free, one-step lag) — documented in code
 - Report snapshot uses GPU readback (`Renderer3D.captureSnapshot`); verify in Chrome
 - `plan.md` still references the deleted stub files (historical doc, harmless)
+
+---
+
+# Review 2 — Tests, CI, Weibull, Layout Presets (2026-12-15)
+
+- **Vitest suite** (`tests/`, 24 tests, all passing): ABL profile/ψm parity,
+  Weibull MLE recovery, ERA5 parser (u100/v100, wspd/wdir, fallback, NaN rows,
+  200k-record stats), Jensen/Gaussian/farm wake models, layout presets +
+  JSON round-trip/scaling/validation.
+- **CI** (`.github/workflows/ci.yml`): typecheck + tests + production build on
+  push/PR; separate job validates all WGSL with Naga (`cargo wgsl`).
+- **Weibull AEP mode**: MLE fit to ERA5 speeds in `AepPanel` (k, c shown),
+  third toggle beside Rayleigh/ERA5.
+- **Layout presets/JSON**: preset dropdown (Grid 5×2, Staggered, Cluster ×3),
+  export/import with domain scaling + validation messages in the editor.
+- Still pending for a real GPU browser: visual calibration of wake strength /
+  TRT τ₀, report snapshot check (no WebGPU adapter in the dev container).

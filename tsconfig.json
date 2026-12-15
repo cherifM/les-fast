@@ -17,5 +17,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["@webgpu/types"]
   },
-  "include": ["src"]
+  "include": ["src", "tests"]
 }

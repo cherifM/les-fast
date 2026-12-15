@@ -11,7 +11,7 @@ interface Props {
 }
 
 // ── Jensen (Top-Hat) wake model ──────────────────────────────
-function jensenDeficit(
+export function jensenDeficit(
   x: number, y: number,   // target position relative to source turbine
   r0: number,             // rotor radius
   ct: number,             // thrust coefficient
@@ -25,7 +25,7 @@ function jensenDeficit(
 }
 
 // ── Gaussian (Bastankhah) wake model ─────────────────────────
-function gaussianDeficit(
+export function gaussianDeficit(
   x: number, y: number, z: number,  // relative to source; z=0 at hub height
   r0: number, ct: number, k = 0.04,
 ): number {
@@ -38,7 +38,7 @@ function gaussianDeficit(
 }
 
 // ── Superposition: sum of squared deficits ────────────────────
-function farmDeficit(
+export function farmDeficit(
   px: number, py: number, pz: number,
   turbines: Turbine[],
   model: 'jensen' | 'gaussian',

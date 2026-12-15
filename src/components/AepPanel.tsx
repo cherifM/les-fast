@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { MetricsSample } from './MetricsChart';
 import type { WindRecord } from './WindRose';
+import { fitWeibull, weibullPDF } from '../utils/weibull';
 
 interface Props {
   history:     MetricsSample[];
@@ -46,10 +47,16 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
   // Re-sync when the layout/domain changes the turbine count
   useEffect(() => { setNTurbines(Math.max(turbines.length, 1)); }, [turbines.length]);
   const [showPanel,  setShowPanel]  = useState(false);
-  const [distMode,   setDistMode]   = useState<'rayleigh' | 'era5'>('rayleigh');
+  const [distMode,   setDistMode]   = useState<'rayleigh' | 'weibull' | 'era5'>('rayleigh');
 
   // Auto-switch to ERA5 when records arrive
   const hasEra5 = (windRecords?.length ?? 0) > 0;
+
+  // MLE Weibull fit to the ERA5 speed samples (shape k, scale c)
+  const weibullFit = useMemo(
+    () => (hasEra5 ? fitWeibull(windRecords!.map(r => r.speed)) : null),
+    [windRecords, hasEra5],
+  );
 
   // Average power from recent metrics history
   const recentPower = useMemo(() => {
@@ -76,6 +83,8 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
     let probs: number[];
     if (distMode === 'era5' && hasEra5 && windRecords) {
       probs = era5Probs(windRecords, vBins);
+    } else if (distMode === 'weibull' && weibullFit) {
+      probs = vBins.map(v => weibullPDF(v, weibullFit.k, weibullFit.c));
     } else {
       probs = rayleighProbs(vmean, vBins);
     }
@@ -89,7 +98,7 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
     const cfFarm  = aepFarm / Math.max(8760 * farmPRated, 1);
 
     return { aepFarm, cfFarm };
-  }, [vmean, vRated, pRatedEst, nTurbines, distMode, windRecords, hasEra5]);
+  }, [vmean, vRated, pRatedEst, nTurbines, distMode, windRecords, hasEra5, weibullFit]);
 
   // Per-turbine AEP from sim metrics
   const perTurbineAep = useMemo(() => {
@@ -127,16 +136,16 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
           <div className="text-gray-400 font-semibold uppercase tracking-wider text-[10px]">Site Wind Resource</div>
           {/* Distribution toggle */}
           <div className="flex gap-0.5">
-            {(['rayleigh', 'era5'] as const).map(mode => (
+            {(['rayleigh', 'weibull', 'era5'] as const).map(mode => (
               <button key={mode}
                 onClick={() => setDistMode(mode)}
-                disabled={mode === 'era5' && !hasEra5}
+                disabled={(mode === 'era5' && !hasEra5) || (mode === 'weibull' && !weibullFit)}
                 className={`px-1.5 py-0.5 rounded text-[9px] border transition-colors ${
                   distMode === mode
                     ? 'bg-yellow-500/20 border-yellow-500/50 text-yellow-300'
                     : 'bg-white/5 border-white/10 text-gray-500 hover:text-gray-300'
                 } disabled:opacity-30`}>
-                {mode === 'rayleigh' ? 'Rayleigh' : 'ERA5'}
+                {mode === 'rayleigh' ? 'Rayleigh' : mode === 'weibull' ? 'Weibull' : 'ERA5'}
               </button>
             ))}
           </div>
@@ -144,6 +153,12 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
         {distMode === 'era5' && hasEra5 && (
           <p className="text-[10px] text-sky-400 mb-1">
             Using ERA5 speed histogram ({windRecords!.length.toLocaleString()} records)
+          </p>
+        )}
+        {distMode === 'weibull' && weibullFit && (
+          <p className="text-[10px] text-sky-400 mb-1">
+            Weibull MLE fit: k={weibullFit.k.toFixed(2)}, c={weibullFit.c.toFixed(1)} m/s
+            ({weibullFit.n.toLocaleString()} records, mean {weibullFit.mean.toFixed(1)} m/s)
           </p>
         )}
         {distMode === 'rayleigh' && (
@@ -201,7 +216,9 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
       <div className="mt-2 text-[10px] text-gray-600 border-t border-gray-800 pt-1">
         {distMode === 'era5' && hasEra5
           ? `ERA5 speed histogram (${windRecords!.length.toLocaleString()} records) + sim Cp at ${windSpeedMs} m/s`
-          : `Rayleigh distribution (k=2) + sim Cp at ${windSpeedMs} m/s`
+          : distMode === 'weibull' && weibullFit
+            ? `Weibull (k=${weibullFit.k.toFixed(2)}, c=${weibullFit.c.toFixed(1)} m/s, MLE) + sim Cp at ${windSpeedMs} m/s`
+            : `Rayleigh distribution (k=2) + sim Cp at ${windSpeedMs} m/s`
         }
       </div>
     </div>

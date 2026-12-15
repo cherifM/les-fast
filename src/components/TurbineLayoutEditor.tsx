@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Turbine } from '../solver/lbmD3Q19';
+import {
+  LAYOUT_PRESETS, presetLayout, serializeLayout, parseLayoutJson, type LayoutPresetId,
+} from '../data/layoutPresets';
 
 interface Props {
   nx: number;
@@ -33,8 +36,10 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
   const [open,     setOpen]     = useState(false);
   const [turbines, setTurbines] = useState<Turbine[]>(initialTurbines);
   const [selected, setSelected] = useState<number | null>(null);
+  const [layoutError, setLayoutError] = useState('');
   const canvasRef  = useRef<HTMLCanvasElement>(null);
   const dragRef    = useRef<DragState | null>(null);
+  const importRef  = useRef<HTMLInputElement>(null);
 
   // Keep turbines in sync if initialTurbines changes (e.g. new domain)
   useEffect(() => { setTurbines(initialTurbines); }, [initialTurbines]);
@@ -178,6 +183,38 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
     setSelected(null);
   };
 
+  const loadPreset = (id: LayoutPresetId) => {
+    setLayoutError('');
+    setTurbines(presetLayout(id, nx, ny, nz));
+    setSelected(null);
+  };
+
+  const exportLayout = () => {
+    const json = serializeLayout(turbines, nx, ny, nz);
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `turbine_layout_${nx}x${ny}x${nz}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const importLayout = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';   // allow re-selecting the same file
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = parseLayoutJson(String(reader.result ?? ''), { nx, ny, nz });
+      if (res.error || !res.turbines) { setLayoutError(res.error ?? 'Import failed.'); return; }
+      setLayoutError(res.scaled ? 'Layout scaled to the current domain size.' : '');
+      setTurbines(res.turbines);
+      setSelected(null);
+    };
+    reader.onerror = () => setLayoutError('Failed to read file.');
+    reader.readAsText(f);
+  };
+
   if (!open) {
     return (
       <button onClick={() => setOpen(true)}
@@ -222,6 +259,35 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
           ↺ Reset
         </button>
       </div>
+
+      {/* Presets + JSON import/export */}
+      <div className="flex gap-2 items-center mb-2">
+        <select
+          aria-label="Load preset layout"
+          className="bg-gray-800 border border-gray-600 rounded px-1.5 py-0.5 text-[11px] text-gray-300"
+          defaultValue=""
+          onChange={e => { if (e.target.value) loadPreset(e.target.value as LayoutPresetId); e.target.value = ''; }}
+        >
+          <option value="" disabled>Load preset…</option>
+          {LAYOUT_PRESETS.map(p => (
+            <option key={p.id} value={p.id}>{p.label}</option>
+          ))}
+        </select>
+        <div className="flex-1" />
+        <button onClick={exportLayout}
+          className="px-2 py-0.5 rounded text-[11px] border border-gray-600 text-gray-300 hover:bg-white/10">
+          ⬇ JSON
+        </button>
+        <button onClick={() => importRef.current?.click()}
+          className="px-2 py-0.5 rounded text-[11px] border border-gray-600 text-gray-300 hover:bg-white/10">
+          ⬆ JSON
+        </button>
+        <input ref={importRef} type="file" accept=".json,application/json" className="hidden"
+          onChange={importLayout} />
+      </div>
+      {layoutError && (
+        <p className="text-[10px] text-amber-400 mb-2">{layoutError}</p>
+      )}
 
       <button
         disabled={turbines.length === 0}
