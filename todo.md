@@ -30,7 +30,13 @@ c=(mean v^k)^(1/k)) and wired into `AepPanel.tsx` as a third distribution mode
 
 ---
 
-## 3. Uncertainty Quantification — Monte Carlo Wind Variability
+## 3. Uncertainty Quantification — Monte Carlo Wind Variability — DONE (2026-12-15)
+
+Implemented in `src/utils/monteCarloAep.ts` (seeded mulberry32 + Box–Muller;
+speed-scale σ=√(6%²+2.5%²) via density resampling, wake σ=7.5% factor;
+P10/P50/P90/mean) and wired into `AepPanel.tsx` ("Run MC (N=1000)" + bars).
+Deterministic AEP refactored into `computeFarmAep`/`distProbs` (shared).
+Unit tests in `tests/monteCarlo.test.ts`.
 
 **Goal**: Propagate wind speed uncertainty through the AEP calculation using Monte Carlo sampling, to produce confidence intervals (P10/P50/P90) rather than a single AEP estimate.
 
@@ -164,3 +170,15 @@ TRT τ₀=0.53) should be spot-checked in Chrome.
   export/import with domain scaling + validation messages in the editor.
 - Still pending for a real GPU browser: visual calibration of wake strength /
   TRT τ₀, report snapshot check (no WebGPU adapter in the dev container).
+
+---
+
+# Review 3 — Monte Carlo UQ + domain validation (2026-12-15)
+
+- **Monte Carlo AEP uncertainty** in `AepPanel`: "Run MC (N=1000)" propagates
+  interannual (6%), measurement (2.5%) and wake-model (7.5%) uncertainty into
+  P10/P50/P90 bars (seeded PRNG, reproducible per run).
+- Refactored AEP maths: `distProbs` memo + shared `computeFarmAep`/`pcTurbine`
+  in `src/utils/monteCarloAep.ts` (panel and MC use the same code path).
+- Solver constructors now reject degenerate domains (nx,ny,nz ≥ 2).
+- Tests: 29 passing (5 new MC tests). tsc/build/WGSL all green.

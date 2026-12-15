@@ -97,6 +97,9 @@ export class LbmD3Q19Solver {
     if (params.dx !== 1 || params.dt !== 1) {
       throw new Error(`LbmD3Q19Solver requires dx=dt=1 (got dx=${params.dx}, dt=${params.dt})`);
     }
+    if (params.nx < 2 || params.ny < 2 || params.nz < 2) {
+      throw new Error(`LbmD3Q19Solver requires nx,ny,nz >= 2 (got ${params.nx}×${params.ny}×${params.nz})`);
+    }
     this.device   = device;
     this.params   = params;
     this.turbines = turbines;

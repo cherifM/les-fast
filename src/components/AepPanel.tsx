@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { MetricsSample } from './MetricsChart';
 import type { WindRecord } from './WindRose';
 import { fitWeibull, weibullPDF } from '../utils/weibull';
+import { monteCarloAep, computeFarmAep, type McResult } from '../utils/monteCarloAep';
 
 interface Props {
   history:     MetricsSample[];
@@ -33,12 +34,7 @@ function era5Probs(records: WindRecord[], vBins: number[]): number[] {
   return counts.map(c => c / total);
 }
 
-// Turbine power curve: cubic below rated, rated above
-function pcTurbine(v: number, pRated: number, vRated = 12, vIn = 3, vOut = 25): number {
-  if (v < vIn || v > vOut) return 0;
-  if (v >= vRated) return pRated;
-  return pRated * Math.pow((v - vIn) / (vRated - vIn), 3);
-}
+// Turbine power curve (pcTurbine) lives in utils/monteCarloAep.ts (shared with MC).
 
 export default function AepPanel({ history, turbines, windSpeedMs, windRecords }: Props) {
   const [vmean,      setVmean]      = useState(8.5);   // site mean wind speed
@@ -76,10 +72,9 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
     return recentPower * Math.pow(ratio, 3);
   }, [recentPower, windSpeedMs, vRated]);
 
-  // AEP calculation: integrate power curve over chosen wind distribution
-  const { aepFarm, cfFarm } = useMemo(() => {
+  // Normalised speed-bin probabilities for the selected distribution
+  const distProbs = useMemo(() => {
     const vBins = Array.from({ length: 26 }, (_, i) => i);   // 0–25 m/s
-
     let probs: number[];
     if (distMode === 'era5' && hasEra5 && windRecords) {
       probs = era5Probs(windRecords, vBins);
@@ -89,16 +84,30 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
       probs = rayleighProbs(vmean, vBins);
     }
     const totalProb = probs.reduce((s, p) => s + p, 0);
-    const normProbs = probs.map(p => p / Math.max(totalProb, 0.001));
+    return probs.map(p => p / Math.max(totalProb, 0.001));
+  }, [vmean, distMode, windRecords, hasEra5, weibullFit]);
 
+  // AEP calculation: integrate power curve over chosen wind distribution
+  const { aepFarm, cfFarm } = useMemo(() => {
     const farmPRated = pRatedEst * nTurbines;
-    const powerB = vBins.map(v => pcTurbine(v, farmPRated, vRated));
-
-    const aepFarm = 8760 * vBins.reduce((s, v, i) => s + normProbs[i] * powerB[i], 0);
+    const aepFarm = computeFarmAep(distProbs, farmPRated, vRated);
     const cfFarm  = aepFarm / Math.max(8760 * farmPRated, 1);
-
     return { aepFarm, cfFarm };
-  }, [vmean, vRated, pRatedEst, nTurbines, distMode, windRecords, hasEra5, weibullFit]);
+  }, [distProbs, vRated, pRatedEst, nTurbines]);
+
+  // Monte Carlo uncertainty (P10/P50/P90)
+  const [mcResult, setMcResult] = useState<McResult | null>(null);
+  const mcSeedRef = useRef(42);
+  const runMc = () => {
+    mcSeedRef.current += 1;
+    setMcResult(monteCarloAep({
+      probs: distProbs,
+      farmPRated: pRatedEst * nTurbines,
+      vRated,
+      samples: 1000,
+      seed: mcSeedRef.current,
+    }));
+  };
 
   // Per-turbine AEP from sim metrics
   const perTurbineAep = useMemo(() => {
@@ -196,6 +205,44 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
           <div className="text-gray-400">CO₂ offset:</div>
           <div className="text-emerald-300 font-mono">{(aepFarm / 1e9 * 0.4).toFixed(1)} kt/yr</div>
         </div>
+      </div>
+
+      {/* Monte Carlo uncertainty */}
+      <div className="mb-2 border-t border-gray-700 pt-2">
+        <div className="flex items-center justify-between mb-1">
+          <div className="text-gray-400 font-semibold uppercase tracking-wider text-[10px]">Uncertainty (Monte Carlo)</div>
+          <button onClick={runMc}
+            className="px-1.5 py-0.5 rounded text-[10px] border border-purple-500/50 bg-purple-500/20 text-purple-300 hover:bg-purple-500/30">
+            ▶ Run MC (N=1000)
+          </button>
+        </div>
+        {mcResult ? (
+          <div className="space-y-1">
+            {([
+              ['P90', mcResult.p90, '#a78bfa'],
+              ['P50', mcResult.p50, '#c4b5fd'],
+              ['P10', mcResult.p10, '#7c3aed'],
+            ] as const).map(([label, val, color]) => (
+              <div key={label} className="flex items-center gap-1.5">
+                <span className="text-gray-400 w-7">{label}</span>
+                <div className="flex-1 h-2.5 bg-gray-800 rounded overflow-hidden">
+                  <div className="h-full rounded" style={{
+                    width: `${Math.max(0, Math.min(100, val / Math.max(mcResult.p90, 1) * 100))}%`,
+                    background: color,
+                  }} />
+                </div>
+                <span className="font-mono text-purple-200 w-16 text-right">{(val / 1e9).toFixed(2)} GWh</span>
+              </div>
+            ))}
+            <p className="text-[10px] text-gray-500">
+              Mean {(mcResult.mean / 1e9).toFixed(2)} GWh · σIAV 6% · σmeas 2.5% · σwake 7.5% (seeded, reproducible)
+            </p>
+          </div>
+        ) : (
+          <p className="text-[10px] text-gray-500">
+            Propagates interannual (6%), measurement (2.5%) and wake-model (7.5%) uncertainty into P10/P50/P90 AEP.
+          </p>
+        )}
       </div>
 
       {/* Per-turbine AEP */}
