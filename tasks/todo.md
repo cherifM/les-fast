@@ -157,3 +157,13 @@ final-500-step mean power).
   anchored value is the well-defined incompressible limit).
 - New SolverParams: bulkOmega (default 0.7), spongeDown/spongeTop (defaults
   = previous constants). Metrics binding unchanged (72-byte view).
+
+## Branch 4 results — `exp/grid-sequencing-exp` (REJECTED, harness only)
+Coarse (64×48×24, R=3) 800 steps → trilinear macro transfer → fine equilibrium
+refill (`seq.html`): fine settle 550 steps, total 650 equiv. fine steps vs
+550 fine-only with wake-init — no win. Equilibrium refill discards
+non-equilibrium/TI structure and the coarse wake deficit is too shallow
+(power starts 3.6e-3, overshoots 4.59e-3 @400). With smart-init already
+cutting TI=0 settle to ~100 steps, sequencing cannot pay for its transfer.
+Full-f interpolation would cost more plumbing for the same physics limit.
+No repo code merged.
