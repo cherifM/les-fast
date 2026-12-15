@@ -182,3 +182,24 @@ TRT τ₀=0.53) should be spot-checked in Chrome.
   in `src/utils/monteCarloAep.ts` (panel and MC use the same code path).
 - Solver constructors now reject degenerate domains (nx,ny,nz ≥ 2).
 - Tests: 29 passing (5 new MC tests). tsc/build/WGSL all green.
+
+---
+
+# Review 4 — Real-GPU verification findings (2026-12-15)
+
+Ran the app on a real GPU (RTX 3060/AMD via ANGLE-Vulkan + Playwright) and found
+three bugs invisible to unit tests:
+1. **Metrics readback order**: `mapAsync()` before `queue.submit()` made Dawn
+   drop every metrics frame ("used in submit while mapped") — metrics froze at
+   zero. Readback now starts after submit.
+2. **No frame backpressure**: submitting every RAF on a slow GPU grows the
+   submission queue unboundedly (starves `mapAsync`, OOM-crashes device).
+   Frames are now gated on `onSubmittedWorkDone()`.
+3. **TRT divergence**: τ₀=0.53 diverged to NaN within ~100 steps (even at
+   F=0/CS=0; D3Q19 unaffected). τ₀=0.56 stable at 10 m/s but not 18 m/s;
+   **τ₀=0.60 verified stable at 18 m/s** (600+ steps, bounded ρ/|u|) — adopted
+   for both solvers. uDisc evolves smoothly (0.091→0.079 over 300 steps).
+- `screenshot.png` regenerated from the live GPU sim (offscreen capture;
+  this sandbox's Vulkan-WSI present path is broken even for trivial shaders,
+  unrelated to app code).
+- `?e2e=1` hook exposes step/metrics/snapshot for Playwright smoke tests.

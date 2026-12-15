@@ -238,9 +238,10 @@ fn computeStrainMag(gid: vec3<u32>) -> f32 {
 }
 
 fn smagorinskyTau(strainMag: f32) -> f32 {
-  // Base viscosity ν_mol = (τ₀-0.5)/3 = 0.01 (τ₀=0.53 keeps the D3Q27 TRT
-  // magic parameter Λ=3/16 reachable; both solvers share this floor).
-  let tau0  = 0.53;
+  // Base viscosity ν_mol = (τ₀-0.5)/3 = 0.0333 at τ₀=0.60. Matches the D3Q27
+  // TRT floor (τ₀≤0.56 TRT-diverges at high wind; verified on GPU), so both
+  // solvers share the same molecular viscosity for fair A/B comparison.
+  let tau0  = 0.60;
   let cs    = params.smagorinskyCs;
   let nuSgs = cs * cs * params.dx * params.dx * strainMag;
   // τ_eff = τ₀ + 3·ν_SGS  (standard Smagorinsky-LBM relation)
@@ -367,7 +368,7 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // ── Smagorinsky SGS ─────────────────────────────────────────
   let SM    = computeStrainMag(gid);
-  let tau   = clamp(smagorinskyTau(SM), 0.53, 1.96);
+  let tau   = clamp(smagorinskyTau(SM), 0.60, 1.96);
   let omega = 1.0 / tau;
 
   // ── BGK collision with Guo forcing ───────────────────────────

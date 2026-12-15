@@ -145,7 +145,7 @@ f_out[q] = f[q] - ω⁺·(f_sym - f_eq_sym) - ω⁻·(f_asym - f_eq_asym)
 ```
 
 where:
-- **ω⁺** = 1/τ⁺ is determined by the Smagorinsky viscosity (τ⁺ = 0.53 + 3·ν_SGS, clamped to [0.53, 1.96])
+- **ω⁺** = 1/τ⁺ is determined by the Smagorinsky viscosity (τ⁺ = 0.60 + 3·ν_SGS, clamped to [0.60, 1.96]; ν_mol = 0.033 — τ₀≤0.56 was verified to TRT-diverge at high wind speeds, so 0.60 is the stability-safe floor, shared by both solvers)
 - **ω⁻** = 1/τ⁻, with magic parameter Λ = (τ⁺−½)(τ⁻−½) = 3/16, derived from the *clamped* τ⁺ so the pair satisfies Λ exactly at every cell
 
 The magic parameter eliminates grid-scale oscillations and improves boundary-condition accuracy. Body forces (actuator line + Coriolis) use **Guo forcing** — source `(1−ω/2)·G` split into TRT ± modes with the half-force velocity — so the delivered momentum is exactly **F** in both solvers.

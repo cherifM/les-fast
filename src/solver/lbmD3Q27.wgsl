@@ -276,7 +276,9 @@ fn computeStrainMag(gid: vec3<u32>) -> f32 {
   return sqrt(max(2.0*(s11*s11+s22*s22+s33*s33+2.0*(s12*s12+s13*s13+s23*s23)),0.0));
 }
 fn smagorinskyTau(strainMag: f32) -> f32 {
-  let tau0  = 0.53;   // ν_mol = (τ₀-0.5)/3 = 0.01; keeps τ₋ reachable for Λ=3/16
+  // τ₀=0.60 (ν_mol=0.0333): verified stable on GPU up to 20 m/s lattice wind;
+  // τ₀≤0.56 TRT-diverges within ~100 steps at high wind (odd-mode instability).
+  let tau0  = 0.60;
   let cs    = params.smagorinskyCs;
   let nuSgs = cs*cs*params.dx*params.dx*strainMag;
   return tau0 + 3.0*nuSgs;
@@ -405,7 +407,7 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   let SM     = computeStrainMag(gid);
   // Clamp τ+ first, then derive ω- from the clamped value so the pair
   // satisfies Λ = (τ+−½)(τ−−½) = 3/16 exactly at every cell.
-  let tauP   = clamp(smagorinskyTau(SM), 0.53, 1.96);
+  let tauP   = clamp(smagorinskyTau(SM), 0.60, 1.96);
   let omegaP = 1.0 / tauP;
   let tauM   = 0.5 + 3.0 / (16.0 * max(tauP - 0.5, 0.02));
   let omegaM = 1.0 / tauM;

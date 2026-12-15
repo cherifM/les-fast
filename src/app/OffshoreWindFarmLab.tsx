@@ -269,7 +269,7 @@ export default function OffshoreWindFarmLab() {
   // ── Single RAF loop (started once; reads current solver refs each frame) ──
   const frameStateRef = useRef({
     lastFpsTime: 0, fpsFrames: 0, lastFrameMs: 0, adaptCount: 0,
-    yawOptStep: 0, yawOptBasePwr: 0,
+    yawOptStep: 0, yawOptBasePwr: 0, submitPending: false,
   });
   const frame = useCallback(function frame() {
     rafRef.current = requestAnimationFrame(frame);
@@ -319,54 +319,39 @@ export default function OffshoreWindFarmLab() {
     const device = deviceRef.current;
     if (!solver || !r3d || !device) return;
 
+    // Backpressure: at most one submitted frame in flight. Without this, a
+    // GPU slower than the RAF rate accumulates an unbounded submission queue
+    // (starving metrics mapAsync and eventually OOM-crashing the device).
+    if (st.submitPending) return;
+
     const enc = device.createCommandEncoder();
+
+    // Hoisted: metrics readback runs after submit(), outside the running block
+    const met = metricsRef.current;
+    let pendingMetrics: {
+      snap: number; genAtDispatch: number;
+      swAtDispatch: SweepState | null; idxAtDispatch: number;
+    } | null = null;
 
     if (runningRef.current) {
       const spf = stepsPFRef.current;
       for (let s = 0; s < spf; s++) solver.step(enc);
       frameRef.current += spf;
 
-      // Dispatch metrics every N steps
-      const met = metricsRef.current;
+      // Dispatch metrics every N steps. The async readback MUST start after
+      // queue.submit(): calling mapAsync() on the staging buffer before the
+      // submit that copies into it is a validation error ("used in submit
+      // while mapped") and Dawn drops the ENTIRE command buffer.
       metricsStepRef.current += spf;
       if (met && metricsStepRef.current >= METRICS_EVERY) {
         metricsStepRef.current = 0;
         met.dispatch(enc);
-        const snap = frameRef.current;
-        const genAtDispatch = genRef.current;
-        const swAtDispatch  = sweepRef.current;
-        const idxAtDispatch = swAtDispatch?.currentIdx ?? -1;
-        met.read().then(res => {
-          if (!res || genRef.current !== genAtDispatch) return;
-          lastMetricsRef.current = res;
-          setMetricsHistory(h => {
-            const next = [...h, { step: snap, metrics: res }];
-            return next.length > 500 ? next.slice(next.length - 500) : next;
-          });
-          // Accumulate power for the direction the sample was dispatched under
-          const sw = sweepRef.current;
-          if (sw?.active && sw === swAtDispatch && sw.currentIdx === idxAtDispatch) {
-            sw.powerAccum += res.reduce((s, m) => s + m.power, 0);
-            sw.powerCount++;
-          }
-          // ── Simple gradient-ascent yaw optimization ──────────
-          if (yawOptRef.current && res.length > 0) {
-            const farmPwr = res.reduce((s, m) => s + m.power, 0);
-            st.yawOptStep++;
-            if (st.yawOptStep === 1) {
-              st.yawOptBasePwr = farmPwr;
-            } else if (st.yawOptStep >= 3) {
-              if (farmPwr < st.yawOptBasePwr * 0.99) {
-                yawSweepDir.current *= -1;
-                solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current * 2 });
-              } else {
-                st.yawOptBasePwr = farmPwr;
-                solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current });
-              }
-              st.yawOptStep = 0;
-            }
-          }
-        }).catch(() => { /* read() never rejects; belt-and-braces */ });
+        pendingMetrics = {
+          snap: frameRef.current,
+          genAtDispatch: genRef.current,
+          swAtDispatch: sweepRef.current,
+          idxAtDispatch: sweepRef.current?.currentIdx ?? -1,
+        };
       }
 
       // ── Direction sweep state machine ─────────────────────────────────
@@ -400,6 +385,42 @@ export default function OffshoreWindFarmLab() {
     r3d.render(enc, frameRef.current * 0.016, windDirRef.current,
       windSpdRef.current * PHYS_TO_LAT, vizModeRef.current);
     device.queue.submit([enc.finish()]);
+    st.submitPending = true;
+    void device.queue.onSubmittedWorkDone().then(() => { st.submitPending = false; });
+
+    // Metrics readback AFTER submit (see note at dispatch site above)
+    if (pendingMetrics && met) {
+      const pm = pendingMetrics;
+      met.read().then(res => {
+        if (!res || genRef.current !== pm.genAtDispatch) return;
+        lastMetricsRef.current = res;
+        setMetricsHistory(h => {
+          const next = [...h, { step: pm.snap, metrics: res }];
+          return next.length > 500 ? next.slice(next.length - 500) : next;
+        });
+        const sw = sweepRef.current;
+        if (sw?.active && sw === pm.swAtDispatch && sw.currentIdx === pm.idxAtDispatch) {
+          sw.powerAccum += res.reduce((s, m) => s + m.power, 0);
+          sw.powerCount++;
+        }
+        if (yawOptRef.current && res.length > 0) {
+          const farmPwr = res.reduce((s, m) => s + m.power, 0);
+          st.yawOptStep++;
+          if (st.yawOptStep === 1) {
+            st.yawOptBasePwr = farmPwr;
+          } else if (st.yawOptStep >= 3) {
+            if (farmPwr < st.yawOptBasePwr * 0.99) {
+              yawSweepDir.current *= -1;
+              solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current * 2 });
+            } else {
+              st.yawOptBasePwr = farmPwr;
+              solver.updateParams({ yawOffset: solver.params.yawOffset + yawSweepDir.current });
+            }
+            st.yawOptStep = 0;
+          }
+        }
+      }).catch(() => { /* read() never rejects; belt-and-braces */ });
+    }
   }, []);
 
   // ── Initial setup (single mount; StrictMode-safe via cancelled flag) ──────
@@ -473,6 +494,23 @@ export default function OffshoreWindFarmLab() {
     }
   }, [solverType, domainIdx, windSpeedMs, windDir, ti, cs, wakeStrength, yawOffset,
       coriolisF, roughness, stabilityL, startSim, destroySimObjects]);
+
+  // ── E2E/diagnostic hook (only with ?e2e=1; used by Playwright smoke test) ─
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.search).has('e2e')) return;
+    (window as unknown as { __les?: unknown }).__les = {
+      step: () => frameRef.current,
+      metrics: () => lastMetricsRef.current,
+      solverTime: () => solverRef.current?.time ?? -1,
+      snapshot: async () => (rend3DRef.current ? rend3DRef.current.captureSnapshot() : ''),
+      metricsState: () => {
+        const m = metricsRef.current as unknown as {
+          inFlight?: boolean[]; latestSlot?: number;
+        } | null;
+        return m ? { inFlight: m.inFlight, latestSlot: m.latestSlot } : null;
+      },
+    };
+  }, []);
 
   // ── Direction sweep start callback (returns false if no solver yet) ──────
   const startSweep = useCallback((nDirs: number, stepsPerDir: number): boolean => {
