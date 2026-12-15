@@ -115,3 +115,21 @@ plan awaits user approval before any branch is created.
       with per-level dt is a kernel-architecture rewrite in our single-kernel
       WGSL design; accuracy/robustness risk dwarfs the payoff here. The cheap
       proxy is branch 4 (shorter/coarser spin-up, then extend).
+
+## Branch 0 results — `exp/baseline-transient-harness` (D3Q27, Small farm, 3000 steps)
+Harness: `/tmp/opencode/wgsltest/transient.html` (8 turbines, sampled disc power
+ΣuDisc³, ρ RMS/mean, hub probe every 50 steps; settle = stays within 5% of
+final-500-step mean power).
+- TI=0: power settles at ~600 steps, refPower 4.398e-3. BUT mean ρ drifts
+  +1.24% by step 3000 (ρRMS growth is mostly mean drift) — a slow mass
+  imbalance at inflow/outflow, invisible in power. Tracked for branch 3.
+- TI=0.08 (app default): settle ~700 steps, refPower 4.310e-3, mean ρ stable
+  (~+0.1%), ρRMS decays 3.7e-3 → 2.2e-3.
+- Harness probes (same page, init variants): wake-init TI=0 settle 600→100,
+  TI=0.08 700→550, steady power within 0.02% both; early ρRMS +~40% (wake
+  deficit field is not divergence-free). Curl-only init: no measurable change
+  (700→700, ρRMS 3.69e-3→3.65e-3). Bernoulli ρ: clearly worse (early ρRMS
+  1.41e-2 vs 3.69e-3 baseline, steady power −0.5%).
+- Decisions: branch 2a (div-free init) REJECTED as standalone (no measured
+  benefit); branch 2b (Bernoulli ρ) REJECTED (4× acoustic ringing). Branch 1
+  (wake init) proceeds to repo implementation.
