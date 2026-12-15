@@ -247,6 +247,75 @@ fn actuatorForce(pos: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
 }
 
 // ── Strain rate from finite differences ──────────────────────
+// One population streamed into cell (gx,gy,gz) this step — the single
+// implementation of the direction-aware pull BCs, shared by the main loop
+// and by strain estimation. (gx,gy,gz) must be an in-domain cell.
+fn streamedPop(q: u32, gx: i32, gy: i32, gz: i32) -> f32 {
+  let nx = i32(params.nx); let ny = i32(params.ny); let nz = i32(params.nz);
+  let sx = gx - cxi(q);
+  let sy = gy - cyi(q);
+  let sz = gz - czi(q);
+  let wv = windVector();
+  let flowX = abs(wv.x) >= abs(wv.y);
+  let izC = u32(clamp(gz, 0, nz - 1));
+
+  if (sz < 0) {
+    // Ground (z=0): full bounce-back (no-slip)
+    return fIn[fIdx(cellIndex(u32(gx), u32(gy), u32(gz)), oppositeDir(q))];
+  } else if (sz >= nz) {
+    // Sky (z=NZ): free-slip specular reflection
+    let cx = u32(clamp(sx, 0, nx - 1));
+    let cy = u32(clamp(sy, 0, ny - 1));
+    return fIn[fIdx(cellIndex(cx, cy, u32(nz) - 1u), zMirror(q))];
+  } else if (flowX) {
+    // sz guaranteed in [0, nz) here — safe for periodic wraps
+    if (sx < 0) {
+      if (wv.x > 0.0) {
+        let uInf = inflowSpeed(izC) * wv + turbFluc(f32(gy), f32(gz), params.time);
+        return inflowPop(q, cellIndex(0u, u32(gy), u32(gz)), uInf);
+      }
+      return fIn[fIdx(cellIndex(u32(nx) - 1u, u32(gy), u32(sz)), q)];   // outflow
+    } else if (sx >= nx) {
+      if (wv.x > 0.0) {
+        return fIn[fIdx(cellIndex(u32(nx) - 1u, u32(gy), u32(sz)), q)]; // outflow
+      }
+      let uInf = inflowSpeed(izC) * wv + turbFluc(f32(gy), f32(gz), params.time);
+      return inflowPop(q, cellIndex(u32(nx) - 1u, u32(gy), u32(gz)), uInf);
+    } else if (sy < 0) {
+      return fIn[fIdx(cellIndex(u32(sx), u32(ny) - 1u, u32(sz)), q)];    // periodic
+    } else if (sy >= ny) {
+      return fIn[fIdx(cellIndex(u32(sx), 0u, u32(sz)), q)];              // periodic
+    }
+    return fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
+  } else {
+    // Flow along ±y: y faces inflow/outflow, x faces periodic
+    if (sy < 0) {
+      if (wv.y > 0.0) {
+        let uInf = inflowSpeed(izC) * wv + turbFluc(f32(gx), f32(gz), params.time);
+        return inflowPop(q, cellIndex(u32(gx), 0u, u32(gz)), uInf);
+      }
+      return fIn[fIdx(cellIndex(u32(sx), u32(ny) - 1u, u32(sz)), q)];
+    } else if (sy >= ny) {
+      if (wv.y > 0.0) {
+        return fIn[fIdx(cellIndex(u32(sx), u32(ny) - 1u, u32(sz)), q)];
+      }
+      let uInf = inflowSpeed(izC) * wv + turbFluc(f32(gx), f32(gz), params.time);
+      return inflowPop(q, cellIndex(u32(gx), u32(ny) - 1u, u32(gz)), uInf);
+    } else if (sx < 0) {
+      return fIn[fIdx(cellIndex(u32(nx) - 1u, u32(sy), u32(sz)), q)];    // periodic
+    } else if (sx >= nx) {
+      return fIn[fIdx(cellIndex(0u, u32(sy), u32(sz)), q)];              // periodic
+    }
+    return fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
+  }
+}
+
+// Velocity from un-streamed neighbour moments (previous-step field at the
+// neighbour cell). Used for Smagorinsky strain: cheap (6×Q reads) and
+// race-free. A fully streamed-field strain would need ~7×Q streamedPop
+// evaluations per cell and tripped the GPU watchdog in testing (D3Q27
+// device-lost at first dispatch on an integrated GPU), so the one-step
+// lag is accepted deliberately.
 fn velocityFromFin(x: u32, y: u32, z: u32) -> vec3<f32> {
   let nx = u32(params.nx); let ny = u32(params.ny); let nz = u32(params.nz);
   let cell = cellIndex(min(x,nx-1u), min(y,ny-1u), min(z,nz-1u));
@@ -257,6 +326,7 @@ fn velocityFromFin(x: u32, y: u32, z: u32) -> vec3<f32> {
   }
   return uv / max(rho, 0.001);
 }
+
 fn computeStrainMag(gid: vec3<u32>) -> f32 {
   let nx = u32(params.nx); let ny = u32(params.ny); let nz = u32(params.nz);
   let xp=min(gid.x+1u,nx-1u); let xm=select(0u,gid.x-1u,gid.x>0u);
@@ -276,6 +346,7 @@ fn computeStrainMag(gid: vec3<u32>) -> f32 {
   let s23=0.5*((uzp.y-uzm.y)*iy+(uyp.z-uym.z)*iz);
   return sqrt(max(2.0*(s11*s11+s22*s22+s33*s33+2.0*(s12*s12+s13*s13+s23*s23)),0.0));
 }
+
 fn smagorinskyTau(strainMag: f32) -> f32 {
   // τ₀=0.60 (ν_mol=0.0333): verified stable on GPU up to 20 m/s lattice wind;
   // τ₀≤0.56 TRT-diverges within ~100 steps at high wind (odd-mode instability).
@@ -317,74 +388,10 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
   let cell = cellIndex(gid.x, gid.y, gid.z);
 
-  // Direction-aware horizontal boundaries: the flow axis (dominant wind
-  // component) gets inflow/outflow faces; the lateral axis is periodic.
-  // Ground/sky walls take precedence at corners.
-  let wv    = windVector();
-  let flowX = abs(wv.x) >= abs(wv.y);
-
-  // ── Pull streaming ────────────────────────────────────────────
+  // ── Pull streaming (BCs in streamedPop, common-tail) ─────────
   var f: array<f32, 27>;
   for (var q = 0u; q < Q; q++) {
-    let sx = i32(gid.x) - cxi(q);
-    let sy = i32(gid.y) - cyi(q);
-    let sz = i32(gid.z) - czi(q);
-
-    if (sz < 0) {
-      // Ground (z=0): full bounce-back (no-slip)
-      f[q] = fIn[fIdx(cell, oppositeDir(q))];
-    } else if (sz >= i32(nz)) {
-      // Sky (z=NZ): free-slip specular reflection
-      let cx = u32(clamp(sx, 0, i32(nx) - 1));
-      let cy = u32(clamp(sy, 0, i32(ny) - 1));
-      f[q] = fIn[fIdx(cellIndex(cx, cy, nz-1u), zMirror(q))];
-    } else if (flowX) {
-      // sz is now guaranteed in [0, nz) — safe for periodic wraps below
-      if (sx < 0) {
-        if (wv.x > 0.0) {
-          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.y), f32(gid.z), params.time);
-          f[q] = inflowPop(q, cellIndex(0u, gid.y, gid.z), uInf);
-        } else {
-          f[q] = fIn[fIdx(cellIndex(nx-1u, gid.y, u32(sz)), q)];   // outflow (zero-gradient)
-        }
-      } else if (sx >= i32(nx)) {
-        if (wv.x > 0.0) {
-          f[q] = fIn[fIdx(cellIndex(nx-1u, gid.y, u32(sz)), q)];   // outflow
-        } else {
-          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.y), f32(gid.z), params.time);
-          f[q] = inflowPop(q, cellIndex(nx-1u, gid.y, gid.z), uInf);
-        }
-      } else if (sy < 0) {
-        f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, u32(sz)), q)];   // periodic
-      } else if (sy >= i32(ny)) {
-        f[q] = fIn[fIdx(cellIndex(u32(sx), 0u, u32(sz)), q)];      // periodic
-      } else {
-        f[q] = fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
-      }
-    } else {
-      // Flow along ±y: y faces are inflow/outflow, x faces periodic
-      if (sy < 0) {
-        if (wv.y > 0.0) {
-          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.x), f32(gid.z), params.time);
-          f[q] = inflowPop(q, cellIndex(gid.x, 0u, gid.z), uInf);
-        } else {
-          f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, u32(sz)), q)];
-        }
-      } else if (sy >= i32(ny)) {
-        if (wv.y > 0.0) {
-          f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, u32(sz)), q)];
-        } else {
-          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.x), f32(gid.z), params.time);
-          f[q] = inflowPop(q, cellIndex(gid.x, ny-1u, gid.z), uInf);
-        }
-      } else if (sx < 0) {
-        f[q] = fIn[fIdx(cellIndex(nx-1u, u32(sy), u32(sz)), q)];   // periodic
-      } else if (sx >= i32(nx)) {
-        f[q] = fIn[fIdx(cellIndex(0u, u32(sy), u32(sz)), q)];      // periodic
-      } else {
-        f[q] = fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
-      }
-    }
+    f[q] = streamedPop(q, i32(gid.x), i32(gid.y), i32(gid.z));
   }
 
   // ── Macroscopic variables (pre-force) ─────────────────────────

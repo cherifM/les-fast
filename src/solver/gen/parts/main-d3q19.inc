@@ -5,74 +5,10 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= nx || gid.y >= ny || gid.z >= nz) { return; }
   let cell = cellIndex(gid.x, gid.y, gid.z);
 
-  // Direction-aware horizontal boundaries: the flow axis (dominant wind
-  // component) gets inflow/outflow faces; the lateral axis is periodic.
-  // Ground/sky walls take precedence at corners.
-  let wv    = windVector();
-  let flowX = abs(wv.x) >= abs(wv.y);
-
-  // ── Pull streaming ──────────────────────────────────────────
+  // ── Pull streaming (BCs in streamedPop, common-tail) ─────────
   var f: array<f32, 19>;
   for (var q = 0u; q < Q; q++) {
-    let sx = i32(gid.x) - cxi(q);
-    let sy = i32(gid.y) - cyi(q);
-    let sz = i32(gid.z) - czi(q);
-
-    if (sz < 0) {
-      // Ground (z=0): full bounce-back (no-slip)
-      f[q] = fIn[fIdx(cell, oppositeDir(q))];
-    } else if (sz >= i32(nz)) {
-      // Sky (z=NZ): free-slip specular reflection
-      let cx = u32(clamp(sx, 0, i32(nx) - 1));
-      let cy = u32(clamp(sy, 0, i32(ny) - 1));
-      f[q] = fIn[fIdx(cellIndex(cx, cy, nz-1u), zMirror(q))];
-    } else if (flowX) {
-      // sz is now guaranteed in [0, nz) — safe for periodic wraps below
-      if (sx < 0) {
-        if (wv.x > 0.0) {
-          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.y), f32(gid.z), params.time);
-          f[q] = inflowPop(q, cellIndex(0u, gid.y, gid.z), uInf);
-        } else {
-          f[q] = fIn[fIdx(cellIndex(nx-1u, gid.y, u32(sz)), q)];   // outflow (zero-gradient)
-        }
-      } else if (sx >= i32(nx)) {
-        if (wv.x > 0.0) {
-          f[q] = fIn[fIdx(cellIndex(nx-1u, gid.y, u32(sz)), q)];   // outflow
-        } else {
-          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.y), f32(gid.z), params.time);
-          f[q] = inflowPop(q, cellIndex(nx-1u, gid.y, gid.z), uInf);
-        }
-      } else if (sy < 0) {
-        f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, u32(sz)), q)];   // periodic
-      } else if (sy >= i32(ny)) {
-        f[q] = fIn[fIdx(cellIndex(u32(sx), 0u, u32(sz)), q)];      // periodic
-      } else {
-        f[q] = fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
-      }
-    } else {
-      // Flow along ±y: y faces are inflow/outflow, x faces periodic
-      if (sy < 0) {
-        if (wv.y > 0.0) {
-          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.x), f32(gid.z), params.time);
-          f[q] = inflowPop(q, cellIndex(gid.x, 0u, gid.z), uInf);
-        } else {
-          f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, u32(sz)), q)];
-        }
-      } else if (sy >= i32(ny)) {
-        if (wv.y > 0.0) {
-          f[q] = fIn[fIdx(cellIndex(u32(sx), ny-1u, u32(sz)), q)];
-        } else {
-          let uInf = inflowSpeed(gid.z) * wv + turbFluc(f32(gid.x), f32(gid.z), params.time);
-          f[q] = inflowPop(q, cellIndex(gid.x, ny-1u, gid.z), uInf);
-        }
-      } else if (sx < 0) {
-        f[q] = fIn[fIdx(cellIndex(nx-1u, u32(sy), u32(sz)), q)];   // periodic
-      } else if (sx >= i32(nx)) {
-        f[q] = fIn[fIdx(cellIndex(0u, u32(sy), u32(sz)), q)];      // periodic
-      } else {
-        f[q] = fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
-      }
-    }
+    f[q] = streamedPop(q, i32(gid.x), i32(gid.y), i32(gid.z));
   }
 
   // ── Macroscopic variables (pre-force) ─────────────────────────

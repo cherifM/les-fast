@@ -157,6 +157,75 @@ fn actuatorForce(pos: vec3<f32>, u: vec3<f32>) -> vec3<f32> {
 }
 
 // ── Strain rate from finite differences ──────────────────────
+// One population streamed into cell (gx,gy,gz) this step — the single
+// implementation of the direction-aware pull BCs, shared by the main loop
+// and by strain estimation. (gx,gy,gz) must be an in-domain cell.
+fn streamedPop(q: u32, gx: i32, gy: i32, gz: i32) -> f32 {
+  let nx = i32(params.nx); let ny = i32(params.ny); let nz = i32(params.nz);
+  let sx = gx - cxi(q);
+  let sy = gy - cyi(q);
+  let sz = gz - czi(q);
+  let wv = windVector();
+  let flowX = abs(wv.x) >= abs(wv.y);
+  let izC = u32(clamp(gz, 0, nz - 1));
+
+  if (sz < 0) {
+    // Ground (z=0): full bounce-back (no-slip)
+    return fIn[fIdx(cellIndex(u32(gx), u32(gy), u32(gz)), oppositeDir(q))];
+  } else if (sz >= nz) {
+    // Sky (z=NZ): free-slip specular reflection
+    let cx = u32(clamp(sx, 0, nx - 1));
+    let cy = u32(clamp(sy, 0, ny - 1));
+    return fIn[fIdx(cellIndex(cx, cy, u32(nz) - 1u), zMirror(q))];
+  } else if (flowX) {
+    // sz guaranteed in [0, nz) here — safe for periodic wraps
+    if (sx < 0) {
+      if (wv.x > 0.0) {
+        let uInf = inflowSpeed(izC) * wv + turbFluc(f32(gy), f32(gz), params.time);
+        return inflowPop(q, cellIndex(0u, u32(gy), u32(gz)), uInf);
+      }
+      return fIn[fIdx(cellIndex(u32(nx) - 1u, u32(gy), u32(sz)), q)];   // outflow
+    } else if (sx >= nx) {
+      if (wv.x > 0.0) {
+        return fIn[fIdx(cellIndex(u32(nx) - 1u, u32(gy), u32(sz)), q)]; // outflow
+      }
+      let uInf = inflowSpeed(izC) * wv + turbFluc(f32(gy), f32(gz), params.time);
+      return inflowPop(q, cellIndex(u32(nx) - 1u, u32(gy), u32(gz)), uInf);
+    } else if (sy < 0) {
+      return fIn[fIdx(cellIndex(u32(sx), u32(ny) - 1u, u32(sz)), q)];    // periodic
+    } else if (sy >= ny) {
+      return fIn[fIdx(cellIndex(u32(sx), 0u, u32(sz)), q)];              // periodic
+    }
+    return fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
+  } else {
+    // Flow along ±y: y faces inflow/outflow, x faces periodic
+    if (sy < 0) {
+      if (wv.y > 0.0) {
+        let uInf = inflowSpeed(izC) * wv + turbFluc(f32(gx), f32(gz), params.time);
+        return inflowPop(q, cellIndex(u32(gx), 0u, u32(gz)), uInf);
+      }
+      return fIn[fIdx(cellIndex(u32(sx), u32(ny) - 1u, u32(sz)), q)];
+    } else if (sy >= ny) {
+      if (wv.y > 0.0) {
+        return fIn[fIdx(cellIndex(u32(sx), u32(ny) - 1u, u32(sz)), q)];
+      }
+      let uInf = inflowSpeed(izC) * wv + turbFluc(f32(gx), f32(gz), params.time);
+      return inflowPop(q, cellIndex(u32(gx), u32(ny) - 1u, u32(gz)), uInf);
+    } else if (sx < 0) {
+      return fIn[fIdx(cellIndex(u32(nx) - 1u, u32(sy), u32(sz)), q)];    // periodic
+    } else if (sx >= nx) {
+      return fIn[fIdx(cellIndex(0u, u32(sy), u32(sz)), q)];              // periodic
+    }
+    return fIn[fIdx(cellIndex(u32(sx), u32(sy), u32(sz)), q)];
+  }
+}
+
+// Velocity from un-streamed neighbour moments (previous-step field at the
+// neighbour cell). Used for Smagorinsky strain: cheap (6×Q reads) and
+// race-free. A fully streamed-field strain would need ~7×Q streamedPop
+// evaluations per cell and tripped the GPU watchdog in testing (D3Q27
+// device-lost at first dispatch on an integrated GPU), so the one-step
+// lag is accepted deliberately.
 fn velocityFromFin(x: u32, y: u32, z: u32) -> vec3<f32> {
   let nx = u32(params.nx); let ny = u32(params.ny); let nz = u32(params.nz);
   let cell = cellIndex(min(x,nx-1u), min(y,ny-1u), min(z,nz-1u));
@@ -167,6 +236,7 @@ fn velocityFromFin(x: u32, y: u32, z: u32) -> vec3<f32> {
   }
   return uv / max(rho, 0.001);
 }
+
 fn computeStrainMag(gid: vec3<u32>) -> f32 {
   let nx = u32(params.nx); let ny = u32(params.ny); let nz = u32(params.nz);
   let xp=min(gid.x+1u,nx-1u); let xm=select(0u,gid.x-1u,gid.x>0u);
@@ -186,6 +256,7 @@ fn computeStrainMag(gid: vec3<u32>) -> f32 {
   let s23=0.5*((uzp.y-uzm.y)*iy+(uyp.z-uym.z)*iz);
   return sqrt(max(2.0*(s11*s11+s22*s22+s33*s33+2.0*(s12*s12+s13*s13+s23*s23)),0.0));
 }
+
 fn smagorinskyTau(strainMag: f32) -> f32 {
   // τ₀=0.60 (ν_mol=0.0333): verified stable on GPU up to 20 m/s lattice wind;
   // τ₀≤0.56 TRT-diverges within ~100 steps at high wind (odd-mode instability).

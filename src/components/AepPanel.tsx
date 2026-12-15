@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { MetricsSample } from './MetricsChart';
 import type { WindRecord } from './WindRose';
 import { fitWeibull, weibullPDF } from '../utils/weibull';
@@ -58,6 +58,59 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
     () => (hasEra5 ? fitWeibull(windRecords!.map((r) => r.speed)) : null),
     [windRecords, hasEra5],
   );
+
+  // Weibull-vs-histogram overlay chart (drawn when the Weibull mode is shown)
+  const weibullCanvasRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const cvs = weibullCanvasRef.current;
+    if (!cvs || distMode !== 'weibull' || !weibullFit || !windRecords?.length) return;
+    const ctx = cvs.getContext('2d');
+    if (!ctx) return;
+    const W = cvs.width,
+      H = cvs.height;
+    const PAD = { l: 30, r: 6, t: 8, b: 18 };
+    const cw = W - PAD.l - PAD.r,
+      ch = H - PAD.t - PAD.b;
+    const NB = 26;
+    const counts = new Array(NB).fill(0);
+    for (const r of windRecords) {
+      const i = Math.min(Math.floor(r.speed), NB - 1);
+      if (i >= 0) counts[i]++;
+    }
+    const yMax = Math.max(...counts, weibullFit.n * 0.2, 1);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(0, 0, W, H);
+    // Histogram bars (ERA5 counts per 1 m/s bin)
+    ctx.fillStyle = 'rgba(56,189,248,0.55)';
+    const bw = cw / NB;
+    counts.forEach((cnt, i) => {
+      const h = (cnt / yMax) * ch;
+      ctx.fillRect(PAD.l + i * bw, PAD.t + ch - h, Math.max(bw - 1, 1), h);
+    });
+    // Fitted Weibull PDF curve scaled to counts (bin width = 1 m/s)
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let v = 0; v < NB; v += 0.25) {
+      const x = PAD.l + (v / NB) * cw;
+      const y =
+        PAD.t + ch - ((weibullFit.n * weibullPDF(v, weibullFit.k, weibullFit.c)) / yMax) * ch;
+      if (v === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = '#374151';
+    ctx.strokeRect(PAD.l, PAD.t, cw, ch);
+    ctx.fillStyle = '#9ca3af';
+    ctx.font = '8px monospace';
+    ctx.fillText('0', PAD.l - 8, PAD.t + ch);
+    ctx.fillText('25 m/s', PAD.l + cw - 28, PAD.t + ch);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText('■ ERA5', PAD.l + 4, PAD.t + 9);
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillText('— Weibull fit', PAD.l + 44, PAD.t + 9);
+  }, [distMode, weibullFit, windRecords, showPanel]);
 
   // Average power from recent metrics history
   const recentPower = useMemo(() => {
@@ -182,10 +235,19 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
           </p>
         )}
         {distMode === 'weibull' && weibullFit && (
-          <p className="text-[10px] text-sky-400 mb-1">
-            Weibull MLE fit: k={weibullFit.k.toFixed(2)}, c={weibullFit.c.toFixed(1)} m/s (
-            {weibullFit.n.toLocaleString()} records, mean {weibullFit.mean.toFixed(1)} m/s)
-          </p>
+          <>
+            <p className="text-[10px] text-sky-400 mb-1">
+              Weibull MLE fit: k={weibullFit.k.toFixed(2)}, c={weibullFit.c.toFixed(1)} m/s (
+              {weibullFit.n.toLocaleString()} records, mean {weibullFit.mean.toFixed(1)} m/s)
+            </p>
+            <canvas
+              ref={weibullCanvasRef}
+              width={248}
+              height={104}
+              className="w-full rounded border border-gray-700 mb-2"
+              aria-label="ERA5 speed histogram with fitted Weibull curve"
+            />
+          </>
         )}
         {distMode === 'rayleigh' && (
           <label className="flex items-center gap-2 mb-1">
@@ -291,6 +353,27 @@ export default function AepPanel({ history, turbines, windSpeedMs, windRecords }
                 </span>
               </div>
             ))}
+            {/* Mini histogram of sampled AEPs */}
+            <div className="mt-1" aria-label="Monte Carlo AEP distribution histogram">
+              <div className="flex items-end gap-[1px] h-10 bg-gray-800 rounded px-1 pt-1">
+                {mcResult.histCounts.map((cnt, i) => (
+                  <div
+                    key={i}
+                    className="flex-1 bg-purple-400/70 rounded-t-sm"
+                    style={{
+                      height: `${Math.max(4, (cnt / Math.max(...mcResult.histCounts, 1)) * 100)}%`,
+                    }}
+                    title={`${(mcResult.histEdges[i] / 1e9).toFixed(2)} GWh: ${cnt} samples`}
+                  />
+                ))}
+              </div>
+              <div className="flex justify-between text-[9px] text-gray-500 mt-0.5">
+                <span>{(mcResult.histEdges[0] / 1e9).toFixed(1)} GWh</span>
+                <span>
+                  {(mcResult.histEdges[mcResult.histEdges.length - 1] / 1e9).toFixed(1)} GWh
+                </span>
+              </div>
+            </div>
             <p className="text-[10px] text-gray-500">
               Mean {(mcResult.mean / 1e9).toFixed(2)} GWh · σIAV 6% · σmeas 2.5% · σwake 7.5%
               (seeded, reproducible)

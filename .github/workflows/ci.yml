@@ -30,7 +30,11 @@ jobs:
           git diff --exit-code -- src/solver/lbmD3Q19.wgsl src/solver/lbmD3Q27.wgsl
 
   e2e:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,7 +43,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install${{ matrix.os == 'ubuntu-latest' && ' --with-deps' || '' }} chromium
       - name: Browser smoke test (WebGPU via SwiftShader; graceful-skip if unavailable)
         run: npm run e2e
 

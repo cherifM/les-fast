@@ -85,6 +85,9 @@ export interface McResult {
   p90: number;
   mean: number;
   samples: number;
+  /** Mini-histogram of sampled AEPs (Wh/yr): bin edges (nBins+1) and counts. */
+  histEdges: number[];
+  histCounts: number[];
 }
 
 export interface McOptions {
@@ -119,11 +122,32 @@ export function monteCarloAep(opts: McOptions): McResult {
   }
   values.sort((a, b) => a - b);
   const mean = values.reduce((s, x) => s + x, 0) / Math.max(values.length, 1);
+
+  // Mini-histogram (16 bins between min and max sample)
+  const nBins = 16;
+  const lo = values[0] ?? 0;
+  const hi = values[values.length - 1] ?? lo;
+  const histEdges: number[] = [];
+  const histCounts: number[] = new Array(nBins).fill(0);
+  if (hi > lo) {
+    const width = (hi - lo) / nBins;
+    for (let i = 0; i <= nBins; i++) histEdges.push(lo + i * width);
+    for (const v of values) {
+      const idx = Math.min(nBins - 1, Math.floor((v - lo) / width));
+      histCounts[idx]++;
+    }
+  } else {
+    histEdges.push(lo, hi);
+    histCounts[0] = values.length;
+  }
+
   return {
     p10: percentile(values, 0.1),
     p50: percentile(values, 0.5),
     p90: percentile(values, 0.9),
     mean,
     samples,
+    histEdges,
+    histCounts,
   };
 }

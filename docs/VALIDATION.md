@@ -51,15 +51,37 @@ Likely contributors (known modelling compromises, in expected order):
    shape the analytical models assume (their k was calibrated for the
    turbulent atmospheric boundary layer).
 
-## TI = 0.08 run (operational default)
+## TI = 0.08 run (operational default, time-averaged)
 
-A single-instant sample at TI=0.08 shows centreline "deficits" turning
-negative downstream (U up to +20% of U_hub at +100 cells). This is
-**sampling noise, not a speedup trend**: at TI=0.08 the instantaneous
-velocity fluctuates by ≳±15% on ~64-cell structures, so a one-time
-centreline sample is meaningless without time-averaging. The laminar
-case above is the clean comparison. (Time-averaged sampling is a TODO
-item for a fuller validation campaign.)
+Same setup with TI = 0.08, sampling the macro field every 100 steps
+from step 1500 to 3000 and averaging (16 samples):
+
+| Downstream | Sim deficit (avg) | Gaussian | Sim U |
+|-----------:|------------------:|---------:|------:|
+| +10 cells  | 0.075 | 0.432 | 0.0925 |
+| +20 cells  | −0.006 | 0.286 | 0.1006 |
+| +40 cells  | −0.110 | 0.158 | 0.1110 |
+| +60 cells  | −0.165 | 0.101 | 0.1165 |
+| +100 cells | −0.217 | 0.052 | 0.1217 |
+
+Lateral profile at +40 (averaged): dy=0 → −0.110, dy=±6 → −0.18/−0.12,
+dy=±12 → −0.20/−0.18 (i.e. centreline is *slower* than its surroundings —
+the wake signature is present relatively, on top of a downstream
+speed-up bias).
+
+Interpretation: even time-averaged over 1500 steps, the downstream mean
+velocity rises ~+20% by +100 cells. Two contributors:
+
+1. **Incomplete phase averaging**: the largest inflow structures have
+   temporal periods up to ~16,000 steps (phase rate 0.004·U₀), so a
+   1500-step window does not average them out — coherent fast/slow
+   streaks persist and advect downstream (Taylor hypothesis).
+2. **Small mass/momentum drift**: mean density rose ~2% over 3000 steps
+   in both TI=0 and TI=0.08 runs (extrapolated inflow + zero-gradient
+   outflow are not exactly flux-balanced).
+
+A production-grade TI validation needs ≥15,000-step averaging windows.
+The laminar (TI=0) table above remains the cleanest comparison.
 
 ## How to reproduce
 

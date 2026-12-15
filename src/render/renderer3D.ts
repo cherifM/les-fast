@@ -1,5 +1,7 @@
 import scene3DCode from './scene3D.wgsl?raw';
+import isoMeshCode from './isoMesh.wgsl?raw';
 import { OrbitCamera } from './camera';
+import type { IsoMesh } from './isoSurface';
 
 export class Renderer3D {
   readonly camera: OrbitCamera;
@@ -23,6 +25,14 @@ export class Renderer3D {
   // Full-size dummies so the fragment shader's indexed range is always in bounds
   private dummyParticle!: GPUBuffer;
   private dummyHead!: GPUBuffer;
+  // Iso-surface overlay (optional mesh triangles)
+  private isoPipeline: GPURenderPipeline | null = null;
+  private isoBindGroup: GPUBindGroup | null = null;
+  private isoPosBuf: GPUBuffer | null = null;
+  private isoNormBuf: GPUBuffer | null = null;
+  private isoColBuf: GPUBuffer | null = null;
+  private isoVertexCount = 0;
+  isoEnabled = false;
   // Last render params, reused by captureSnapshot()
   private lastParams = { time: 0, windDirDeg: 270, windSpeedLat: 0.1, vizMode: 0 };
 
@@ -62,13 +72,49 @@ export class Renderer3D {
 
   /** Free buffers owned by this renderer (macro/turbine/particle buffers are borrowed). */
   destroy() {
-    for (const b of [this.camBuffer, this.dummyParticle, this.dummyHead]) {
+    for (const b of [
+      this.camBuffer,
+      this.dummyParticle,
+      this.dummyHead,
+      this.isoPosBuf,
+      this.isoNormBuf,
+      this.isoColBuf,
+    ]) {
       try {
         b?.destroy();
       } catch {
         /* already destroyed */
       }
     }
+    this.isoPosBuf = this.isoNormBuf = this.isoColBuf = null;
+    this.isoVertexCount = 0;
+  }
+
+  /** Replace the iso-surface mesh (or clear it with null). */
+  setIsoMesh(mesh: IsoMesh | null) {
+    for (const b of [this.isoPosBuf, this.isoNormBuf, this.isoColBuf]) {
+      try {
+        b?.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.isoPosBuf = this.isoNormBuf = this.isoColBuf = null;
+    this.isoVertexCount = 0;
+    if (!mesh || mesh.triangleCount === 0) return;
+    const mk = (data: Float32Array<ArrayBuffer>, label: string) => {
+      const buf = this.device.createBuffer({
+        label,
+        size: data.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      this.device.queue.writeBuffer(buf, 0, data);
+      return buf;
+    };
+    this.isoPosBuf = mk(mesh.positions, 'iso-pos');
+    this.isoNormBuf = mk(mesh.normals, 'iso-norm');
+    this.isoColBuf = mk(mesh.colors, 'iso-col');
+    this.isoVertexCount = mesh.triangleCount * 3;
   }
 
   async initialise(): Promise<void> {
@@ -126,6 +172,56 @@ export class Renderer3D {
       vertex: { module: mod, entryPoint: 'vs_main' },
       fragment: { module: mod, entryPoint: 'fs_main', targets: [{ format }] },
       primitive: { topology: 'triangle-list' },
+    });
+
+    // Iso-surface overlay pipeline (shares the camera uniform buffer)
+    const isoMod = device.createShaderModule({ label: 'isoMesh', code: isoMeshCode });
+    const isoInfo = await isoMod.getCompilationInfo();
+    const isoErrs = isoInfo.messages.filter((m) => m.type === 'error');
+    if (isoErrs.length) {
+      throw new Error(`isoMesh.wgsl error: ${isoErrs[0].message} (line ${isoErrs[0].lineNum})`);
+    }
+    const isoBgl = device.createBindGroupLayout({
+      label: 'iso-bgl',
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX,
+          buffer: { type: 'uniform' },
+        },
+      ],
+    });
+    this.isoPipeline = device.createRenderPipeline({
+      label: 'iso-pipeline',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [isoBgl] }),
+      vertex: {
+        module: isoMod,
+        entryPoint: 'vs_main',
+        buffers: [
+          { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
+          { arrayStride: 12, attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x3' }] },
+          { arrayStride: 12, attributes: [{ shaderLocation: 2, offset: 0, format: 'float32x3' }] },
+        ],
+      },
+      fragment: {
+        module: isoMod,
+        entryPoint: 'fs_main',
+        targets: [
+          {
+            format,
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list' },
+    });
+    this.isoBindGroup = device.createBindGroup({
+      label: 'iso-bg',
+      layout: isoBgl,
+      entries: [{ binding: 0, resource: { buffer: this.camBuffer } }],
     });
 
     this._rebuildBindGroup();
@@ -198,6 +294,7 @@ export class Renderer3D {
       pass.setBindGroup(0, this.bindGroup);
       pass.draw(3);
       pass.end();
+      this._drawIso(enc, tex);
 
       const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
       const staging = device.createBuffer({
@@ -270,5 +367,36 @@ export class Renderer3D {
     pass.setBindGroup(0, this.bindGroup);
     pass.draw(3);
     pass.end();
+
+    this._drawIso(enc, texture);
+  }
+
+  private _drawIso(enc: GPUCommandEncoder, texture: GPUTexture) {
+    if (
+      !this.isoEnabled ||
+      !this.isoPipeline ||
+      !this.isoBindGroup ||
+      !this.isoPosBuf ||
+      !this.isoNormBuf ||
+      !this.isoColBuf ||
+      this.isoVertexCount === 0
+    )
+      return;
+    const pass2 = enc.beginRenderPass({
+      colorAttachments: [
+        {
+          view: texture.createView(),
+          loadOp: 'load',
+          storeOp: 'store',
+        },
+      ],
+    });
+    pass2.setPipeline(this.isoPipeline);
+    pass2.setBindGroup(0, this.isoBindGroup);
+    pass2.setVertexBuffer(0, this.isoPosBuf);
+    pass2.setVertexBuffer(1, this.isoNormBuf);
+    pass2.setVertexBuffer(2, this.isoColBuf);
+    pass2.draw(this.isoVertexCount);
+    pass2.end();
   }
 }

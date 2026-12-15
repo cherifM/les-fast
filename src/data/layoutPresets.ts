@@ -104,6 +104,8 @@ export interface ParseLayoutResult {
   turbines?: Turbine[];
   /** True when the file's domain differed and positions were scaled to fit. */
   scaled?: boolean;
+  /** Domain the file was designed for (present when scaled is true). */
+  sourceDomain?: { nx: number; ny: number; nz: number };
   error?: string;
 }
 
@@ -171,5 +173,9 @@ export function parseLayoutJson(
       ),
     );
   }
-  return { turbines: out, scaled };
+  return {
+    turbines: out,
+    scaled,
+    sourceDomain: scaled && dom ? { nx: dom.nx, ny: dom.ny, nz: dom.nz } : undefined,
+  };
 }

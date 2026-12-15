@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LbmD3Q19Solver,
   PHYS_TO_LAT,
+  inflowProfileScale,
   type Turbine,
   type SolverParams,
   type StepTimestamps,
@@ -11,6 +12,7 @@ import { LbmD3Q27Solver } from '../solver/lbmD3Q27';
 import { SolverMetrics, type TurbineMetrics } from '../solver/SolverMetrics';
 import { Renderer3D } from '../render/renderer3D';
 import { ParticleSystem } from '../render/ParticleSystem';
+import { IsoSurfaceExtractor } from '../render/isoSurface';
 import LbmConfig, { DOMAIN_PRESETS, type SolverType } from '../components/LbmConfig';
 import MetricsChart, { type MetricsSample } from '../components/MetricsChart';
 import AepPanel from '../components/AepPanel';
@@ -22,6 +24,9 @@ import TurbineLayoutEditor from '../components/TurbineLayoutEditor';
 import DirectionSweep, { type SweepResult } from '../components/DirectionSweep';
 import SpeedSweepPanel from '../components/SpeedSweepPanel';
 import { Slider, Section } from '../components/ui';
+import HelpOverlay from '../components/HelpOverlay';
+import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
+import { useVideoRecorder } from '../hooks/useVideoRecorder';
 import type { WindRecord } from '../components/WindRose';
 
 // ── Turbine layout — scaled from domain size ────────────────────────────────
@@ -76,6 +81,8 @@ type StoredSettings = {
   showChart?: boolean;
   gustAmp?: number;
   gustPeriod?: number;
+  isoEnabled?: boolean;
+  isoLevel?: number;
   layout?: { domain: { nx: number; ny: number; nz: number }; turbines: Turbine[] } | null;
 };
 function readStoredSettings(): StoredSettings {
@@ -98,6 +105,7 @@ function readStoredSettings(): StoredSettings {
       vizMode: num(parsed.vizMode),
       gustAmp: num(parsed.gustAmp),
       gustPeriod: num(parsed.gustPeriod),
+      isoLevel: num(parsed.isoLevel),
       domainIdx: num(parsed.domainIdx),
     };
   } catch {
@@ -138,9 +146,7 @@ export default function OffshoreWindFarmLab() {
   const [showChart, setShowChart] = useState(stored.showChart ?? true);
   const [showHelp, setShowHelp] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const mediaRecRef = useRef<MediaRecorder | null>(null);
-  const mediaChunksRef = useRef<Blob[]>([]);
+  // (recording state lives in useVideoRecorder hook)
   const [vizMode, setVizMode] = useState(stored.vizMode ?? 0); // 0=deficit, 1=vorticity, 2=Q-criterion
 
   // LBM params (UI state, persisted to localStorage)
@@ -164,6 +170,13 @@ export default function OffshoreWindFarmLab() {
   // Gusts (time-varying wind speed)
   const [gustAmp, setGustAmp] = useState(stored.gustAmp ?? 0); // % of mean speed
   const [gustPeriod, setGustPeriod] = useState(stored.gustPeriod ?? 1200); // steps per gust cycle
+  // Wake iso-surface overlay
+  const [isoEnabled, setIsoEnabled] = useState(stored.isoEnabled ?? false);
+  const [isoLevel, setIsoLevel] = useState(stored.isoLevel ?? 0.15);
+  const isoEnabledRef = useRef(stored.isoEnabled ?? false);
+  const isoLevelRef = useRef(stored.isoLevel ?? 0.15);
+  const isoExtractorRef = useRef<IsoSurfaceExtractor | null>(null);
+  const lastIsoFrameRef = useRef(-1000);
   const gustAmpRef = useRef(stored.gustAmp ?? 0);
   const gustPeriodRef = useRef(stored.gustPeriod ?? 1200);
   const gustWasActiveRef = useRef(false);
@@ -248,6 +261,11 @@ export default function OffshoreWindFarmLab() {
     gustAmpRef.current = gustAmp;
     gustPeriodRef.current = gustPeriod;
   }, [gustAmp, gustPeriod]);
+  useEffect(() => {
+    isoEnabledRef.current = isoEnabled;
+    isoLevelRef.current = isoLevel;
+    if (!isoEnabled) rend3DRef.current?.setIsoMesh(null);
+  }, [isoEnabled, isoLevel]);
 
   // Persist settings + custom layout (debounced)
   useEffect(() => {
@@ -271,6 +289,8 @@ export default function OffshoreWindFarmLab() {
           showChart,
           gustAmp,
           gustPeriod,
+          isoEnabled,
+          isoLevel,
           layout: ct
             ? { domain: { nx: preset.nx, ny: preset.ny, nz: preset.nz }, turbines: ct }
             : null,
@@ -297,6 +317,8 @@ export default function OffshoreWindFarmLab() {
     showChart,
     gustAmp,
     gustPeriod,
+    isoEnabled,
+    isoLevel,
   ]);
 
   // ── Teardown: destroy every GPU buffer owned by the current sim ──────────
@@ -321,10 +343,16 @@ export default function OffshoreWindFarmLab() {
     } catch {
       /* already destroyed */
     }
+    try {
+      isoExtractorRef.current?.destroy();
+    } catch {
+      /* already destroyed */
+    }
     solverRef.current = null;
     metricsRef.current = null;
     rend3DRef.current = null;
     particleRef.current = null;
+    isoExtractorRef.current = null;
   }, []);
 
   // ── Build/rebuild the simulation ──────────────────────────────────────────
@@ -460,6 +488,9 @@ export default function OffshoreWindFarmLab() {
         }
         particleRef.current = psys;
         r3d.setParticleBuffer(psys.trailBuffer, psys.headBuffer);
+        r3d.isoEnabled = isoEnabledRef.current;
+        isoExtractorRef.current = new IsoSurfaceExtractor(device, solver.macro, nx, ny, nz);
+        lastIsoFrameRef.current = -1000;
 
         // Reset camera to new domain size
         const CAM_TARGET = [nx / 2, ny / 2, nz * 0.45] as [number, number, number];
@@ -656,6 +687,40 @@ export default function OffshoreWindFarmLab() {
         }
       }
 
+      // Iso-surface extraction (periodic, async; discarded if gen moves on)
+      if (
+        isoEnabledRef.current &&
+        isoExtractorRef.current &&
+        frameRef.current - lastIsoFrameRef.current >= 120
+      ) {
+        lastIsoFrameRef.current = frameRef.current;
+        const ext = isoExtractorRef.current;
+        const genAtExtract = genRef.current;
+        const cells = solver.params.nx * solver.params.ny * solver.params.nz;
+        const stride = Math.max(1, Math.ceil(Math.cbrt(cells / 500_000)));
+        // Reference speed per height from the log profile (so only wake
+        // deficits, not the shear layer, are inside the iso-surface)
+        const hubCells = solver.params.hubHeight ?? solver.params.nz * 0.5;
+        const refSpeeds = new Float32Array(solver.params.nz);
+        for (let iz = 0; iz < solver.params.nz; iz++) {
+          refSpeeds[iz] =
+            windSpdRef.current *
+            PHYS_TO_LAT *
+            inflowProfileScale(
+              iz,
+              hubCells,
+              solver.params.roughness ?? 0.5,
+              solver.params.stabilityL ?? 0,
+            );
+        }
+        ext
+          .extract(windSpdRef.current * PHYS_TO_LAT, isoLevelRef.current, stride, refSpeeds)
+          .then((mesh) => {
+            if (genRef.current === genAtExtract) rend3DRef.current?.setIsoMesh(mesh);
+          })
+          .catch(() => {});
+      }
+
       // Particle advection locked to accumulated solver time
       const psys = particleRef.current;
       if (psys)
@@ -667,6 +732,7 @@ export default function OffshoreWindFarmLab() {
         );
     }
 
+    r3d.isoEnabled = isoEnabledRef.current;
     r3d.render(
       enc,
       frameRef.current * 0.016,
@@ -941,6 +1007,13 @@ export default function OffshoreWindFarmLab() {
       metrics: () => lastMetricsRef.current,
       solverTime: () => solverRef.current?.time ?? -1,
       snapshot: async () => (rend3DRef.current ? rend3DRef.current.captureSnapshot() : ''),
+      iso: () => {
+        const r = rend3DRef.current as unknown as {
+          isoEnabled?: boolean;
+          isoVertexCount?: number;
+        } | null;
+        return r ? { enabled: r.isoEnabled, verts: r.isoVertexCount } : null;
+      },
       metricsState: () => {
         const m = metricsRef.current as unknown as {
           inFlight?: boolean[];
@@ -1103,68 +1176,18 @@ export default function OffshoreWindFarmLab() {
     );
   }, [domainIdx]);
 
-  // ── Keyboard shortcuts: Space run/pause · R reset camera · H/ ? help · Esc close
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (
-        t &&
-        (t.tagName === 'INPUT' ||
-          t.tagName === 'SELECT' ||
-          t.tagName === 'TEXTAREA' ||
-          t.isContentEditable)
-      )
-        return;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        setRunning((r) => !r);
-      } else if (e.code === 'KeyR') resetCamera();
-      else if (e.code === 'KeyH' || e.key === '?') setShowHelp((h) => !h);
-      else if (e.code === 'Escape') setShowHelp(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [resetCamera]);
-
-  // ── WebM video export (canvas captureStream + MediaRecorder) ──────────────
-  const toggleRecord = useCallback(() => {
-    if (mediaRecRef.current) {
-      mediaRecRef.current.stop();
-      return;
-    }
-    const canvas = canvasRef.current;
-    if (!canvas || !('captureStream' in canvas) || typeof MediaRecorder === 'undefined') return;
-    try {
-      const mime = ['video/webm;codecs=vp9', 'video/webm'].find((m) =>
-        MediaRecorder.isTypeSupported(m),
-      );
-      const rec = new MediaRecorder(
-        canvas.captureStream(30),
-        mime ? { mimeType: mime } : undefined,
-      );
-      mediaChunksRef.current = [];
-      rec.ondataavailable = (e) => {
-        if (e.data.size) mediaChunksRef.current.push(e.data);
-      };
-      rec.onstop = () => {
-        const blob = new Blob(mediaChunksRef.current, { type: 'video/webm' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `les_sim_t${frameRef.current}.webm`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        mediaRecRef.current = null;
-        setRecording(false);
-      };
-      mediaRecRef.current = rec;
-      rec.start(200);
-      setRecording(true);
-    } catch {
-      mediaRecRef.current = null;
-      setRecording(false);
-    }
-  }, []);
+  // ── Keyboard shortcuts + WebM recording (extracted hooks) ─────────────────
+  useKeyboardShortcuts({
+    onToggleRun: () => setRunning((r) => !r),
+    onResetCamera: resetCamera,
+    onToggleHelp: () => setShowHelp((h) => !h),
+    onCloseHelp: () => setShowHelp(false),
+  });
+  const { recording, toggle: toggleRecordDirect } = useVideoRecorder(() => frameRef.current);
+  const toggleRecord = useCallback(
+    () => toggleRecordDirect(canvasRef.current),
+    [toggleRecordDirect],
+  );
 
   const preset = DOMAIN_PRESETS[domainIdx];
 
@@ -1188,62 +1211,7 @@ export default function OffshoreWindFarmLab() {
           onContextMenu={onContextMenu}
         />
 
-        {/* Help overlay */}
-        {showHelp && (
-          <div
-            className="absolute inset-0 flex items-center justify-center bg-black/70 z-50 p-4"
-            role="dialog"
-            aria-label="Help"
-          >
-            <div className="max-w-md w-full bg-[#0b1220] border border-white/15 rounded-2xl p-5 text-slate-300 text-sm max-h-[85vh] overflow-y-auto">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-white font-bold">Help — WebGPU LES Lab</h2>
-                <button
-                  onClick={() => setShowHelp(false)}
-                  aria-label="Close help"
-                  className="text-slate-400 hover:text-white text-lg leading-none"
-                >
-                  ✕
-                </button>
-              </div>
-              <h3 className="text-cyan-300 font-semibold mb-1">Camera & keyboard</h3>
-              <ul className="list-disc ml-5 mb-3 space-y-0.5 text-[13px]">
-                <li>Drag (mouse/touch): orbit · Right-drag: pan · Scroll/pinch: zoom</li>
-                <li>
-                  <b>Space</b>: run/pause · <b>R</b>: reset camera · <b>H</b> or <b>?</b>: help ·{' '}
-                  <b>Esc</b>: close
-                </li>
-              </ul>
-              <h3 className="text-cyan-300 font-semibold mb-1">Physics in 30 seconds</h3>
-              <ul className="list-disc ml-5 mb-3 space-y-0.5 text-[13px]">
-                <li>
-                  <b>LBM</b>: lattice-Boltzmann flow solver on the GPU (D3Q27 TRT or D3Q19 BGK).
-                </li>
-                <li>
-                  <b>Smagorinsky Cs</b>: sub-grid turbulence intensity of the LES closure.
-                </li>
-                <li>
-                  <b>TI</b>: inflow turbulence intensity (0.08 ≈ 8% offshore).
-                </li>
-                <li>
-                  <b>Wake strength</b>: scales actuator-line thrust (1.0 = physical Ct).
-                </li>
-                <li>
-                  <b>Λ=3/16 (TRT)</b>: magic parameter suppressing checkerboard modes.
-                </li>
-                <li>
-                  <b>Gusts</b>: sinusoidal wind-speed modulation over time.
-                </li>
-              </ul>
-              <h3 className="text-cyan-300 font-semibold mb-1">Tools</h3>
-              <p className="text-[13px]">
-                AEP (Rayleigh/Weibull/ERA5 + Monte Carlo P10–P90), wake-model comparison, ERA5
-                import, direction & speed sweeps, layout editor (presets + JSON), HTML report
-                export, WebM screen recording. Settings and custom layouts persist in localStorage.
-              </p>
-            </div>
-          </div>
-        )}
+        <HelpOverlay open={showHelp} onClose={() => setShowHelp(false)} />
 
         {/* GPU error */}
         {gpuError && (
@@ -1539,6 +1507,27 @@ export default function OffshoreWindFarmLab() {
                 <span>{vizMode === 0 ? '0%' : vizMode === 1 ? '0' : 'Q<0'}</span>
                 <span>{vizMode === 0 ? '50%+' : vizMode === 1 ? 'high' : 'Q>0'}</span>
               </div>
+              <label className="flex items-center gap-2 mt-2 text-[11px] text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isoEnabled}
+                  onChange={(e) => setIsoEnabled(e.target.checked)}
+                  aria-label="Show wake iso-surface"
+                  className="accent-cyan-400"
+                />
+                Wake iso-surface (deficit ≥ {(isoLevel * 100).toFixed(0)}%)
+              </label>
+              {isoEnabled && (
+                <Slider
+                  label="Iso level"
+                  value={isoLevel}
+                  min={0.02}
+                  max={0.5}
+                  step={0.01}
+                  digits={2}
+                  onChange={setIsoLevel}
+                />
+              )}
               <button
                 onClick={() => setShowChart((v) => !v)}
                 className="mt-2 w-full py-1 text-[11px] rounded border border-white/10 bg-white/5 text-slate-400 hover:bg-white/10"

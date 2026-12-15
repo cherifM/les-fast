@@ -23,7 +23,9 @@ export default defineConfig({
             '--use-angle=vulkan',
             '--enable-features=Vulkan,WebGPUDeveloperFeatures',
           ]
-        : ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-angle=swiftshader'],
+        : process.platform === 'win32'
+          ? ['--enable-unsafe-swiftshader']
+          : ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-angle=swiftshader'],
     },
   },
   webServer: {

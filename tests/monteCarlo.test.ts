@@ -60,6 +60,9 @@ describe('Monte Carlo AEP', () => {
     const ratio = a.p90 / a.p10;
     expect(ratio).toBeGreaterThan(1.3);
     expect(ratio).toBeLessThan(3.5);
+    // Histogram covers all samples
+    expect(a.histCounts.reduce((s, c) => s + c, 0)).toBe(1000);
+    expect(a.histEdges.length).toBe(a.histCounts.length + 1);
     // Median stays near the deterministic estimate
     const base = computeFarmAep(PROBS, 40e6, 12);
     expect(a.p50 / base).toBeGreaterThan(0.85);

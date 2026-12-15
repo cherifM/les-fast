@@ -242,6 +242,17 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
         setLayoutError(res.error ?? 'Import failed.');
         return;
       }
+      if (res.scaled && res.sourceDomain) {
+        const sd = res.sourceDomain;
+        const ok = window.confirm(
+          `This layout was designed for a ${sd.nx}×${sd.ny}×${sd.nz} domain.\n` +
+            `Scale it to the current ${nx}×${ny}×${nz} domain?`,
+        );
+        if (!ok) {
+          setLayoutError('Import cancelled (domain mismatch).');
+          return;
+        }
+      }
       setLayoutError(res.scaled ? 'Layout scaled to the current domain size.' : '');
       setTurbines(res.turbines);
       setSelected(null);

@@ -4,7 +4,8 @@
 
 Implemented in `src/utils/weibull.ts` (MLE shape via Newton iteration, scale
 c=(mean v^k)^(1/k)) and wired into `AepPanel.tsx` as a third distribution mode
-(Rayleigh / Weibull / ERA5 histogram) showing fitted k/c. Unit tests in
+(Rayleigh / Weibull / ERA5 histogram) showing fitted k/c *and* a histogram
+overlay chart (ERA5 bars + fitted curve). Unit tests in
 `tests/weibull.test.ts` (recovers k=2.3/c=9 from synthetic quantiles).
 
 **Goal**: Replace the fixed Rayleigh assumption (k=2) in `AepPanel.tsx` with a proper Weibull fit computed from the uploaded ERA5 records.
@@ -34,9 +35,11 @@ c=(mean v^k)^(1/k)) and wired into `AepPanel.tsx` as a third distribution mode
 
 Implemented in `src/utils/monteCarloAep.ts` (seeded mulberry32 + Box–Muller;
 speed-scale σ=√(6%²+2.5%²) via density resampling, wake σ=7.5% factor;
-P10/P50/P90/mean) and wired into `AepPanel.tsx` ("Run MC (N=1000)" + bars).
-Deterministic AEP refactored into `computeFarmAep`/`distProbs` (shared).
-Unit tests in `tests/monteCarlo.test.ts`.
+P10/P50/P90/mean + mini-histogram) and wired into `AepPanel.tsx`
+("Run MC (N=1000)" + P-bars + histogram). Runs synchronously in <10 ms, so
+no Web Worker is needed. Deterministic AEP refactored into
+`computeFarmAep`/`distProbs` (shared). Unit tests in
+`tests/monteCarlo.test.ts`.
 
 **Goal**: Propagate wind speed uncertainty through the AEP calculation using Monte Carlo sampling, to produce confidence intervals (P10/P50/P90) rather than a single AEP estimate.
 
@@ -206,11 +209,40 @@ Everything from the remaining-items list that is implementable in-repo:
   time-averaged sampling (documented).
 
 ## Still open (needs hardware/time beyond this session)
-- Time-averaged wake validation campaign (TI>0 sampling)
-- Smagorinsky strain from streamed fields (needs macro double-buffering)
-- Cross-platform manual testing (macOS/Windows/Firefox/Safari)
-- Iso-surface extraction (marching cubes) — slices remain the volume viz
-- Component extraction of the main app file beyond ui.tsx
+- ~~Time-averaged wake validation campaign (TI>0 sampling)~~ — DONE (Review 6)
+- ~~Smagorinsky strain from streamed fields~~ — investigated: streamed-field
+  strain tripped the GPU watchdog (D3Q27 device-lost at first dispatch);
+  reverted to neighbour-moment lag, documented in `common-tail.inc`.
+  The BC pull itself was still deduped into `streamedPop` (verified neutral).
+- Cross-platform manual testing (macOS/Windows/Firefox/Safari) — CI E2E matrix
+  (ubuntu/windows/macos, SwiftShader) added; real-GPU manual pass still manual
+- ~~Iso-surface extraction~~ — DONE: marching tetrahedra + overlay (Review 6)
+- ~~Component extraction of the main app file beyond ui.tsx~~ — DONE for
+  HelpOverlay + keyboard/video hooks; frame loop stays in the app by design
+
+---
+
+# Review 6 — todo.md completion pass (2026-12-15)
+
+- **Strain/BC refactor**: pull BCs deduped into `streamedPop` (gen parts);
+  streamed-field strain tried and reverted (GPU watchdog on integrated GPU —
+  cost ~7×Q evaluations/cell), documented in code. GPU-verified: both solvers
+  stable 400 steps at 18 m/s, D3Q19 stats bitwise-identical to pre-refactor.
+- **Time-averaged validation**: TI=0.08, 16 samples over steps 1500–3000 —
+  downstream mean still rises ~+20% by +100 cells (long-period inflow modes
+  not phase-averaged + ~2% mass drift); documented in `docs/VALIDATION.md`.
+  (Found+fixed a double-count bug in the harness centreline sample.)
+- **Iso-surface**: marching-tetrahedra extractor (`src/render/isoSurface.ts`,
+  unit-tested) + GPU overlay pipeline in `Renderer3D` (also in snapshots),
+  deficit referenced to local log profile, periodic async extraction in app
+  loop, UI toggle + level slider (persisted). GPU-verified: discrete wake
+  blobs behind each turbine.
+- **AEP completions**: Weibull-vs-ERA5-histogram overlay chart; Monte Carlo
+  mini-histogram under P10/P50/P90 bars (+ `histEdges/histCounts` in result).
+- **Layout import**: confirm-before-scaling dialog when domains differ.
+- **Extraction**: `HelpOverlay`, `useKeyboardShortcuts`, `useVideoRecorder`.
+- **CI**: E2E matrix ubuntu/windows/macos.
+- Vitest scoped to `tests/` (was swallowing the Playwright spec). 33 tests.
 
 ---
 
