@@ -2,9 +2,9 @@ import shaderCode from './metricsShader.wgsl?raw';
 import type { Turbine } from './lbmD3Q19';
 
 export interface TurbineMetrics {
-  uDisc:  number;   // disc-averaged velocity [lattice units]
-  power:  number;   // normalised power [lat³]
-  thrust: number;   // normalised thrust [lat²]
+  uDisc: number; // disc-averaged velocity [lattice units]
+  power: number; // normalised power [lat³]
+  thrust: number; // normalised thrust [lat²]
 }
 
 /**
@@ -12,44 +12,45 @@ export interface TurbineMetrics {
  * Shared by D3Q19 and D3Q27 solvers — provide macro + paramsBuffer + turbineBuffer.
  */
 export class SolverMetrics {
-  private device:       GPUDevice;
-  private turbines:     Turbine[];
-  private pipeline!:    GPUComputePipeline;
-  private bg!:          GPUBindGroup;
-  private metricsGPU!:  GPUBuffer;   // write target (storage)
+  private device: GPUDevice;
+  private turbines: Turbine[];
+  private pipeline!: GPUComputePipeline;
+  private bg!: GPUBindGroup;
+  private metricsGPU!: GPUBuffer; // write target (storage)
   // Double-buffered CPU readback: a dispatch() copy must never target a staging
   // buffer that read() still has mapped, or the whole command buffer becomes
   // invalid and the frame's render is dropped (visible as flicker, esp. on Windows).
-  private staging:      GPUBuffer[] = [];
-  private inFlight:     boolean[]   = [false, false];
-  private latestSlot   = -1;         // slot holding the most recent copy
+  private staging: GPUBuffer[] = [];
+  private inFlight: boolean[] = [false, false];
+  private latestSlot = -1; // slot holding the most recent copy
 
   constructor(device: GPUDevice, turbines: Turbine[]) {
-    this.device   = device;
+    this.device = device;
     this.turbines = turbines;
   }
 
-  async initialise(
-    macroBuffer:   GPUBuffer,
-    turbineBuffer: GPUBuffer,
-    paramsBuffer:  GPUBuffer,
-  ) {
+  async initialise(macroBuffer: GPUBuffer, turbineBuffer: GPUBuffer, paramsBuffer: GPUBuffer) {
     const N = Math.max(1, this.turbines.length);
     const stride = 16; // sizeof(Metrics) = 4 × f32
 
     this.metricsGPU = this.device.createBuffer({
-      label: 'metricsGPU', size: N * stride,
+      label: 'metricsGPU',
+      size: N * stride,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
-    this.staging = [0, 1].map(i => this.device.createBuffer({
-      label: `metricsStaging${i}`, size: N * stride,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-    }));
+    this.staging = [0, 1].map((i) =>
+      this.device.createBuffer({
+        label: `metricsStaging${i}`,
+        size: N * stride,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      }),
+    );
 
     const mod = this.device.createShaderModule({ label: 'metrics-shader', code: shaderCode });
     const info = await mod.getCompilationInfo();
-    const errs = info.messages.filter(m => m.type === 'error');
-    if (errs.length) throw new Error(`metricsShader error: ${errs[0].message} (line ${errs[0].lineNum})`);
+    const errs = info.messages.filter((m) => m.type === 'error');
+    if (errs.length)
+      throw new Error(`metricsShader error: ${errs[0].message} (line ${errs[0].lineNum})`);
     const bgl = this.device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
@@ -77,13 +78,23 @@ export class SolverMetrics {
 
   /** Free GPU buffers owned by this metrics object (borrowed solver buffers excluded). */
   destroy() {
-    try { this.metricsGPU?.destroy(); } catch { /* already destroyed */ }
-    for (const b of this.staging) { try { b?.destroy(); } catch { /* already destroyed */ } }
+    try {
+      this.metricsGPU?.destroy();
+    } catch {
+      /* already destroyed */
+    }
+    for (const b of this.staging) {
+      try {
+        b?.destroy();
+      } catch {
+        /* already destroyed */
+      }
+    }
   }
 
   /** Dispatch metrics compute pass (call inside an existing encoder). */
   dispatch(enc: GPUCommandEncoder) {
-    if (this.turbines.length === 0) return;   // zero-workgroup dispatch is a validation error
+    if (this.turbines.length === 0) return; // zero-workgroup dispatch is a validation error
     // Write into the staging slot that is NOT the most recently read one; if it is
     // still mapped by an in-flight read(), skip this sample rather than corrupt the
     // command buffer (which would drop the frame's render and flicker the screen).
@@ -110,16 +121,22 @@ export class SolverMetrics {
     try {
       await buf.mapAsync(GPUMapMode.READ);
       mapped = true;
-      const raw   = new Float32Array(buf.getMappedRange());
+      const raw = new Float32Array(buf.getMappedRange());
       const result: TurbineMetrics[] = [];
       for (let i = 0; i < this.turbines.length; i++) {
-        result.push({ uDisc: raw[i*4], power: raw[i*4+1], thrust: raw[i*4+2] });
+        result.push({ uDisc: raw[i * 4], power: raw[i * 4 + 1], thrust: raw[i * 4 + 2] });
       }
       return result;
     } catch {
-      return null;   // device lost / map failure: skip this sample, never wedge the slot
+      return null; // device lost / map failure: skip this sample, never wedge the slot
     } finally {
-      if (mapped) { try { buf.unmap(); } catch { /* already unmapped */ } }
+      if (mapped) {
+        try {
+          buf.unmap();
+        } catch {
+          /* already unmapped */
+        }
+      }
       this.inFlight[slot] = false;
     }
   }

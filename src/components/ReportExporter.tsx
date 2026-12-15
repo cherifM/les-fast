@@ -2,59 +2,78 @@ import React, { useCallback } from 'react';
 import type { MetricsSample } from './MetricsChart';
 
 interface Props {
-  canvasRef:       React.RefObject<HTMLCanvasElement | null>;
-  history:         MetricsSample[];
-  turbines:        { label: string }[];
-  windSpeedMs:     number;
-  windDirDeg:      number;
-  solverType:      string;
-  domainLabel:     string;
-  roughness:       number;
-  stabilityL:      number;
-  coriolisF:       number;
-  stepCount:       number;
-  fps:             number;
+  canvasRef: React.RefObject<HTMLCanvasElement | null>;
+  history: MetricsSample[];
+  turbines: { label: string }[];
+  windSpeedMs: number;
+  windDirDeg: number;
+  solverType: string;
+  domainLabel: string;
+  roughness: number;
+  stabilityL: number;
+  coriolisF: number;
+  stepCount: number;
+  fps: number;
   /** GPU-readback snapshot (canvas.toDataURL is unreliable on WebGPU canvases) */
   onCaptureSnapshot?: () => Promise<string>;
 }
 
 export default function ReportExporter({
-  canvasRef, history, turbines, windSpeedMs, windDirDeg,
-  solverType, domainLabel, roughness, stabilityL, coriolisF,
-  stepCount, fps, onCaptureSnapshot,
+  canvasRef,
+  history,
+  turbines,
+  windSpeedMs,
+  windDirDeg,
+  solverType,
+  domainLabel,
+  roughness,
+  stabilityL,
+  coriolisF,
+  stepCount,
+  fps,
+  onCaptureSnapshot,
 }: Props) {
-
   const exportReport = useCallback(async () => {
-    let imgSrc = '';
+    let imgSrc: string;
     try {
       imgSrc = onCaptureSnapshot ? await onCaptureSnapshot() : '';
-    } catch { imgSrc = ''; }
+    } catch {
+      imgSrc = '';
+    }
     if (!imgSrc) {
       // Fallback: best-effort (buffer may already have been cleared)
       const canvas = canvasRef.current;
-      try { imgSrc = canvas ? canvas.toDataURL('image/png') : ''; } catch { imgSrc = ''; }
+      try {
+        imgSrc = canvas ? canvas.toDataURL('image/png') : '';
+      } catch {
+        imgSrc = '';
+      }
     }
 
     // Build metrics CSV rows
-    const nT = turbines.length;
-    const hdr = ['step',
-      ...turbines.map((_,i) => `T${i+1}_power`),
-      ...turbines.map((_,i) => `T${i+1}_thrust`),
-      ...turbines.map((_,i) => `T${i+1}_uDisc`)].join(',');
-    const rows = history.map(s => [
-      s.step,
-      ...s.metrics.map(m => m.power.toExponential(4)),
-      ...s.metrics.map(m => m.thrust.toExponential(4)),
-      ...s.metrics.map(m => m.uDisc.toFixed(5)),
-    ].join(','));
+    const hdr = [
+      'step',
+      ...turbines.map((_, i) => `T${i + 1}_power`),
+      ...turbines.map((_, i) => `T${i + 1}_thrust`),
+      ...turbines.map((_, i) => `T${i + 1}_uDisc`),
+    ].join(',');
+    const rows = history.map((s) =>
+      [
+        s.step,
+        ...s.metrics.map((m) => m.power.toExponential(4)),
+        ...s.metrics.map((m) => m.thrust.toExponential(4)),
+        ...s.metrics.map((m) => m.uDisc.toFixed(5)),
+      ].join(','),
+    );
     const csvContent = [hdr, ...rows].join('\n');
 
     // Last metrics
     const last = history[history.length - 1];
-    const turbineRows = turbines.map((t, i) => {
-      const m = last?.metrics[i];
-      if (!m) return '';
-      return `
+    const turbineRows = turbines
+      .map((t, i) => {
+        const m = last?.metrics[i];
+        if (!m) return '';
+        return `
         <tr>
           <td>${t.label}</td>
           <td>${m.power.toExponential(3)} LU³</td>
@@ -62,7 +81,8 @@ export default function ReportExporter({
           <td>${m.uDisc.toFixed(4)} LU/s</td>
           <td>${((1 - m.uDisc / (windSpeedMs * 0.01)) * 100).toFixed(1)}%</td>
         </tr>`;
-    }).join('');
+      })
+      .join('');
 
     const now = new Date().toISOString().replace('T', ' ').split('.')[0];
 
@@ -161,12 +181,27 @@ export default function ReportExporter({
 </html>`;
 
     const blob = new Blob([html], { type: 'text/html' });
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement('a');
-    a.href = url; a.download = `les_report_t${stepCount}.html`; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);   // deferred: immediate revoke can cancel the download
-  }, [canvasRef, history, turbines, windSpeedMs, windDirDeg,
-      solverType, domainLabel, roughness, stabilityL, coriolisF, stepCount, fps, onCaptureSnapshot]);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `les_report_t${stepCount}.html`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000); // deferred: immediate revoke can cancel the download
+  }, [
+    canvasRef,
+    history,
+    turbines,
+    windSpeedMs,
+    windDirDeg,
+    solverType,
+    domainLabel,
+    roughness,
+    stabilityL,
+    coriolisF,
+    stepCount,
+    fps,
+    onCaptureSnapshot,
+  ]);
 
   return (
     <button

@@ -36,7 +36,8 @@ describe('ERA5 CSV parser', () => {
 
   it('calcStats handles very large record sets without RangeError', () => {
     const records = Array.from({ length: 200_000 }, (_, i) => ({
-      speed: (i % 25) + 0.5, dir: (i * 7) % 360,
+      speed: (i % 25) + 0.5,
+      dir: (i * 7) % 360,
     }));
     expect(() => calcStats(records)).not.toThrow();
     const stats = calcStats(records)!;

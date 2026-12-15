@@ -185,6 +185,35 @@ TRT τ₀=0.53) should be spot-checked in Chrome.
 
 ---
 
+# Review 5 — Remaining-list completion (2026-12-15)
+
+Everything from the remaining-items list that is implementable in-repo:
+
+- **Hygiene**: LICENSE, CHANGELOG, Dependabot, release workflow, trimmed
+  `.gitignore`, refreshed `plan.md`, README VRAM corrected, screenshot regenerated.
+- **WGSL dedupe**: shaders generated from shared parts (`npm run gen:shaders`);
+  CI drift check; GPU-verified identical stability at 18 m/s.
+- **App**: ErrorBoundary; ui.tsx extraction; touch/pinch controls; keyboard
+  shortcuts + help overlay; responsive mobile panel; localStorage settings +
+  layout persistence; metrics history decimation; per-turbine yaw (UI +
+  solver API + per-turbine auto-yaw); gust modulation; speed sweep panel;
+  WebM recording; GPU timestamp perf HUD (feature-gated); device-limit guards.
+- **Quality**: ESLint (0 errors/warnings) + Prettier (CI-enforced);
+  Playwright smoke test (real-GPU verified locally, SwiftShader-tolerant in CI).
+- **Validation**: `docs/VALIDATION.md` — single-turbine wake vs Gaussian/Jensen
+  measured on GPU (3000 steps): sim deficit ≈40–50% of Gaussian near wake,
+  recovers by ~5D (high ν_mol=0.033 + coarse R=6 cells); TI=0.08 needs
+  time-averaged sampling (documented).
+
+## Still open (needs hardware/time beyond this session)
+- Time-averaged wake validation campaign (TI>0 sampling)
+- Smagorinsky strain from streamed fields (needs macro double-buffering)
+- Cross-platform manual testing (macOS/Windows/Firefox/Safari)
+- Iso-surface extraction (marching cubes) — slices remain the volume viz
+- Component extraction of the main app file beyond ui.tsx
+
+---
+
 # Review 4 — Real-GPU verification findings (2026-12-15)
 
 Ran the app on a real GPU (RTX 3060/AMD via ANGLE-Vulkan + Playwright) and found

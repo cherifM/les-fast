@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-  monteCarloAep, computeFarmAep, scaleProbs, percentile, mulberry32,
+  monteCarloAep,
+  computeFarmAep,
+  scaleProbs,
+  percentile,
+  mulberry32,
 } from '../src/utils/monteCarloAep';
 import { weibullPDF } from '../src/utils/weibull';
 
@@ -31,8 +35,13 @@ describe('Monte Carlo AEP', () => {
   it('zero uncertainty collapses to the deterministic AEP', () => {
     const base = computeFarmAep(PROBS, 40e6, 12);
     const mc = monteCarloAep({
-      probs: PROBS, farmPRated: 40e6, vRated: 12, samples: 200, seed: 7,
-      speedSigma: 0, wakeSigma: 0,
+      probs: PROBS,
+      farmPRated: 40e6,
+      vRated: 12,
+      samples: 200,
+      seed: 7,
+      speedSigma: 0,
+      wakeSigma: 0,
     });
     expect(mc.p10).toBeCloseTo(base, 0);
     expect(mc.p50).toBeCloseTo(base, 0);
@@ -43,7 +52,7 @@ describe('Monte Carlo AEP', () => {
     const opts = { probs: PROBS, farmPRated: 40e6, vRated: 12, samples: 1000, seed: 42 };
     const a = monteCarloAep(opts);
     const b = monteCarloAep(opts);
-    expect(a).toEqual(b);   // seeded PRNG → reproducible
+    expect(a).toEqual(b); // seeded PRNG → reproducible
     expect(a.p10).toBeLessThan(a.p50);
     expect(a.p50).toBeLessThan(a.p90);
     // Combined σ ≈ 6.5% on speed → AEP (∝ ~v³ below rated) spread is wider;
@@ -61,7 +70,8 @@ describe('Monte Carlo AEP', () => {
     const r1 = mulberry32(123);
     const r2 = mulberry32(123);
     for (let i = 0; i < 100; i++) {
-      const x = r1(), y = r2();
+      const x = r1(),
+        y = r2();
       expect(x).toBe(y);
       expect(x).toBeGreaterThanOrEqual(0);
       expect(x).toBeLessThan(1);

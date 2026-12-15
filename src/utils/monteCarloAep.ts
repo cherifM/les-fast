@@ -73,9 +73,9 @@ export function mulberry32(seed: number): () => number {
 
 /** Standard-normal samples via Box–Muller on the supplied RNG. */
 function gaussian(rng: () => number): number {
-  let u = 0, v = 0;
-  do { u = rng(); } while (u <= 0);
-  v = rng();
+  let u = rng();
+  while (u <= 0) u = rng();
+  const v = rng();
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
@@ -92,17 +92,20 @@ export interface McOptions {
   probs: number[];
   farmPRated: number;
   vRated: number;
-  samples?: number;       // default 1000
-  seed?: number;          // default 42
-  speedSigma?: number;    // default sqrt(0.06² + 0.025²) ≈ 0.065
-  wakeSigma?: number;     // default 0.075
+  samples?: number; // default 1000
+  seed?: number; // default 42
+  speedSigma?: number; // default sqrt(0.06² + 0.025²) ≈ 0.065
+  wakeSigma?: number; // default 0.075
 }
 
 /** Run the Monte Carlo AEP propagation. Returns P10/P50/P90/mean in Wh/yr. */
 export function monteCarloAep(opts: McOptions): McResult {
   const {
-    probs, farmPRated, vRated,
-    samples = 1000, seed = 42,
+    probs,
+    farmPRated,
+    vRated,
+    samples = 1000,
+    seed = 42,
     speedSigma = Math.sqrt(0.06 ** 2 + 0.025 ** 2),
     wakeSigma = 0.075,
   } = opts;

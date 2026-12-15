@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { inflowProfileScale, psiM } from '../src/solver/lbmD3Q19';
 
 describe('ABL inflow profile (log-law + stability)', () => {
-  const hub = 24, z0 = 0.5;
+  const hub = 24,
+    z0 = 0.5;
 
   it('is exactly 1 at the hub/reference height (any stability)', () => {
     for (const L of [0, 40, -40, 500]) {

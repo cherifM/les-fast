@@ -21,7 +21,10 @@ function assemble(solver) {
   );
 }
 
-for (const [solver, file] of [['d3q27', 'lbmD3Q27.wgsl'], ['d3q19', 'lbmD3Q19.wgsl']]) {
+for (const [solver, file] of [
+  ['d3q27', 'lbmD3Q27.wgsl'],
+  ['d3q19', 'lbmD3Q19.wgsl'],
+]) {
   const out = join(root, 'src/solver', file);
   const text = assemble(solver);
   writeFileSync(out, text.endsWith('\n') ? text : text + '\n');

@@ -24,18 +24,18 @@ describe('Analytical wake models', () => {
     const d = jensenDeficit(40, 0, 6, 0.78);
     expect(d).toBeGreaterThan(0);
     expect(d).toBeLessThan(0.6);
-    expect(jensenDeficit(40, 100, 6, 0.78)).toBe(0);   // outside wake radius
+    expect(jensenDeficit(40, 100, 6, 0.78)).toBe(0); // outside wake radius
   });
 
   it('farmDeficit: zero turbines → 0; downstream of a turbine → >0 at 270° wind', () => {
-    expect(farmDeficit(80, 50, 24, [], 'gaussian', 270 * Math.PI / 180)).toBe(0);
+    expect(farmDeficit(80, 50, 24, [], 'gaussian', (270 * Math.PI) / 180)).toBe(0);
     // Wind FROM 270° flows toward +x, so (80,50) is downstream of SRC at (50,50)
-    const def = farmDeficit(80, 50, 24, [SRC], 'gaussian', 270 * Math.PI / 180);
+    const def = farmDeficit(80, 50, 24, [SRC], 'gaussian', (270 * Math.PI) / 180);
     expect(def).toBeGreaterThan(0.05);
     // Upstream point sees no deficit
-    expect(farmDeficit(30, 50, 24, [SRC], 'gaussian', 270 * Math.PI / 180)).toBe(0);
+    expect(farmDeficit(30, 50, 24, [SRC], 'gaussian', (270 * Math.PI) / 180)).toBe(0);
     // Wind FROM 90° flows toward −x: now (30,50) is downstream, (80,50) upstream
-    expect(farmDeficit(30, 50, 24, [SRC], 'gaussian', 90 * Math.PI / 180)).toBeGreaterThan(0.05);
-    expect(farmDeficit(80, 50, 24, [SRC], 'gaussian', 90 * Math.PI / 180)).toBe(0);
+    expect(farmDeficit(30, 50, 24, [SRC], 'gaussian', (90 * Math.PI) / 180)).toBeGreaterThan(0.05);
+    expect(farmDeficit(80, 50, 24, [SRC], 'gaussian', (90 * Math.PI) / 180)).toBe(0);
   });
 });

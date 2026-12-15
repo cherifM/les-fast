@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useMemo } from 'react';
 
-export interface WindRecord { speed: number; dir: number; }
+export interface WindRecord {
+  speed: number;
+  dir: number;
+}
 
 const N_SECTORS = 16;
-const SPEED_BINS   = [0, 5, 10, 15, Infinity] as const;
-const BIN_LABELS   = ['<5', '5–10', '10–15', '≥15'];
-const BIN_COLORS   = ['#4ade80', '#facc15', '#f97316', '#ef4444'];
+const SPEED_BINS = [0, 5, 10, 15, Infinity] as const;
+const BIN_LABELS = ['<5', '5–10', '10–15', '≥15'];
+const BIN_COLORS = ['#4ade80', '#facc15', '#f97316', '#ef4444'];
 
 interface Props {
   records: WindRecord[];
@@ -19,22 +22,25 @@ export default function WindRose({ records, size = 220 }: Props) {
   const { sectors, maxFreq } = useMemo(() => {
     const sAngle = 360 / N_SECTORS;
     const bins: number[][] = Array.from({ length: N_SECTORS }, () =>
-      Array(BIN_COLORS.length).fill(0));
+      Array(BIN_COLORS.length).fill(0),
+    );
 
     for (const r of records) {
       const normalDir = ((r.dir % 360) + 360) % 360;
       const s = Math.floor(normalDir / sAngle) % N_SECTORS;
       let b = BIN_COLORS.length - 1;
       for (let i = 0; i < SPEED_BINS.length - 1; i++) {
-        if (r.speed < SPEED_BINS[i + 1]) { b = i; break; }
+        if (r.speed < SPEED_BINS[i + 1]) {
+          b = i;
+          break;
+        }
       }
       bins[s][b]++;
     }
 
     const total = records.length || 1;
-    const sectorFreqs = bins.map(row => row.map(v => v / total * 100));
-    const maxF = Math.max(1, ...sectorFreqs.map(row =>
-      row.reduce((s, v) => s + v, 0)));
+    const sectorFreqs = bins.map((row) => row.map((v) => (v / total) * 100));
+    const maxF = Math.max(1, ...sectorFreqs.map((row) => row.reduce((s, v) => s + v, 0)));
 
     return { sectors: sectorFreqs, maxFreq: maxF };
   }, [records]);
@@ -43,9 +49,11 @@ export default function WindRose({ records, size = 220 }: Props) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d')!;
-    const W = size, H = size;
-    const cx = W / 2, cy = H / 2;
-    const rose = W * 0.37;  // radius of the rose area
+    const W = size,
+      H = size;
+    const cx = W / 2,
+      cy = H / 2;
+    const rose = W * 0.37; // radius of the rose area
 
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = '#030712';
@@ -84,7 +92,7 @@ export default function WindRose({ records, size = 220 }: Props) {
     ctx.lineWidth = 0.4;
     for (let s = 0; s < N_SECTORS; s++) {
       const startA = s * sAngle - Math.PI / 2 - sAngle / 2;
-      const endA   = startA + sAngle;
+      const endA = startA + sAngle;
       let cumR = 0;
 
       for (let b = 0; b < BIN_COLORS.length; b++) {
@@ -106,7 +114,7 @@ export default function WindRose({ records, size = 220 }: Props) {
     }
 
     // Compass cardinal labels
-    const cardinals = ['N','NE','E','SE','S','SW','W','NW'];
+    const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
     ctx.font = `bold ${size * 0.06}px sans-serif`;
     ctx.textAlign = 'center';

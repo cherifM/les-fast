@@ -1,0 +1,6 @@
+dist
+node_modules
+src/solver/gen/
+src/solver/*.wgsl
+src/render/*.wgsl
+coverage

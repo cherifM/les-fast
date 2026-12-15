@@ -27,8 +27,8 @@ describe('Weibull MLE fit', () => {
 
   it('returns null for degenerate inputs', () => {
     expect(fitWeibull([])).toBeNull();
-    expect(fitWeibull([5, 6, 7])).toBeNull();            // too few
-    expect(fitWeibull(Array(50).fill(8))).toBeNull();    // zero variance
+    expect(fitWeibull([5, 6, 7])).toBeNull(); // too few
+    expect(fitWeibull(Array(50).fill(8))).toBeNull(); // zero variance
   });
 
   it('PDF integrates to ~1', () => {

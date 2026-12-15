@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
-  presetLayout, serializeLayout, parseLayoutJson, LAYOUT_PRESETS,
+  presetLayout,
+  serializeLayout,
+  parseLayoutJson,
+  LAYOUT_PRESETS,
 } from '../src/data/layoutPresets';
 
 const DOM = { nx: 128, ny: 96, nz: 48 };

@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Turbine } from '../solver/lbmD3Q19';
 import {
-  LAYOUT_PRESETS, presetLayout, serializeLayout, parseLayoutJson, type LayoutPresetId,
+  LAYOUT_PRESETS,
+  presetLayout,
+  serializeLayout,
+  parseLayoutJson,
+  type LayoutPresetId,
 } from '../data/layoutPresets';
 
 interface Props {
@@ -33,16 +37,22 @@ function toCanvas(cx: number, cy: number, nx: number, ny: number) {
 }
 
 export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApplyLayout }: Props) {
-  const [open,     setOpen]     = useState(false);
+  const [open, setOpen] = useState(false);
   const [turbines, setTurbines] = useState<Turbine[]>(initialTurbines);
   const [selected, setSelected] = useState<number | null>(null);
   const [layoutError, setLayoutError] = useState('');
-  const canvasRef  = useRef<HTMLCanvasElement>(null);
-  const dragRef    = useRef<DragState | null>(null);
-  const importRef  = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const importRef = useRef<HTMLInputElement>(null);
 
-  // Keep turbines in sync if initialTurbines changes (e.g. new domain)
-  useEffect(() => { setTurbines(initialTurbines); }, [initialTurbines]);
+  // Keep turbines in sync if initialTurbines changes (e.g. new domain) —
+  // render-phase previous-prop pattern.
+  const [prevInitial, setPrevInitial] = useState(initialTurbines);
+  if (initialTurbines !== prevInitial) {
+    setPrevInitial(initialTurbines);
+    setTurbines(initialTurbines);
+    setSelected(null);
+  }
 
   // ── Drawing ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -60,11 +70,17 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
     ctx.lineWidth = 0.5;
     for (let gx = 0; gx <= 4; gx++) {
       const x = gx * (CANVAS_W / 4);
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, CANVAS_H); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, CANVAS_H);
+      ctx.stroke();
     }
     for (let gy = 0; gy <= 4; gy++) {
       const y = gy * (CANVAS_H / 4);
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CANVAS_W, y); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(CANVAS_W, y);
+      ctx.stroke();
     }
 
     // Wind arrow (left edge)
@@ -110,25 +126,31 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
       ctx.fillText(`T${i + 1}`, px, py);
     });
 
-    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-  }, [turbines, selected, nx, ny, open]);   // `open`: canvas only mounts when shown
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+  }, [turbines, selected, nx, ny, open]); // `open`: canvas only mounts when shown
 
   // ── Pointer helpers ────────────────────────────────────────────────────────
   const getCanvasPos = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current!.getBoundingClientRect();
-    return { px: (e.clientX - rect.left) / rect.width * CANVAS_W,
-             py: (e.clientY - rect.top)  / rect.height * CANVAS_H };
+    return {
+      px: ((e.clientX - rect.left) / rect.width) * CANVAS_W,
+      py: ((e.clientY - rect.top) / rect.height) * CANVAS_H,
+    };
   };
 
-  const hitTest = useCallback((px: number, py: number) => {
-    const minScale = Math.min(CANVAS_W / nx, CANVAS_H / ny);
-    for (let i = turbines.length - 1; i >= 0; i--) {
-      const { px: tx, py: ty } = toCanvas(turbines[i].x, turbines[i].y, nx, ny);
-      const r = Math.max(5, turbines[i].radius * minScale * 0.55) + 3;
-      if ((px - tx) ** 2 + (py - ty) ** 2 <= r * r) return i;
-    }
-    return -1;
-  }, [turbines, nx, ny]);
+  const hitTest = useCallback(
+    (px: number, py: number) => {
+      const minScale = Math.min(CANVAS_W / nx, CANVAS_H / ny);
+      for (let i = turbines.length - 1; i >= 0; i--) {
+        const { px: tx, py: ty } = toCanvas(turbines[i].x, turbines[i].y, nx, ny);
+        const r = Math.max(5, turbines[i].radius * minScale * 0.55) + 3;
+        if ((px - tx) ** 2 + (py - ty) ** 2 <= r * r) return i;
+      }
+      return -1;
+    },
+    [turbines, nx, ny],
+  );
 
   const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
@@ -141,13 +163,21 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
     } else {
       // Add turbine
       const defR = Math.max(4, Math.round(nx * 0.047));
-      const defH = Math.round(nz * 0.50);
+      const defH = Math.round(nz * 0.5);
       const cell = toCell(px, py, nx, ny);
       // clamp to safe domain margin
       const cx = Math.max(defR, Math.min(nx - defR, cell.x));
       const cy = Math.max(defR, Math.min(ny - defR, cell.y));
-      const newT: Turbine = { x: cx, y: cy, z: 0, radius: defR, hubHeight: defH, ct: 0.78, yawDeg: 0 };
-      setTurbines(ts => [...ts, newT]);
+      const newT: Turbine = {
+        x: cx,
+        y: cy,
+        z: 0,
+        radius: defR,
+        hubHeight: defH,
+        ct: 0.78,
+        yawDeg: 0,
+      };
+      setTurbines((ts) => [...ts, newT]);
       setSelected(turbines.length);
       dragRef.current = null;
     }
@@ -161,25 +191,27 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
     const defR = turbines[drag.idx]?.radius ?? 4;
     const cx = Math.max(defR, Math.min(nx - defR, cell.x));
     const cy = Math.max(defR, Math.min(ny - defR, cell.y));
-    setTurbines(ts => ts.map((t, i) => i === drag.idx ? { ...t, x: cx, y: cy } : t));
+    setTurbines((ts) => ts.map((t, i) => (i === drag.idx ? { ...t, x: cx, y: cy } : t)));
   };
 
-  const onMouseUp = () => { dragRef.current = null; };
+  const onMouseUp = () => {
+    dragRef.current = null;
+  };
 
   const onContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    if (turbines.length <= 1) return;   // keep at least one turbine (0-turbine dispatches are invalid)
+    if (turbines.length <= 1) return; // keep at least one turbine (0-turbine dispatches are invalid)
     const { px, py } = getCanvasPos(e);
     const hit = hitTest(px, py);
     if (hit >= 0) {
-      setTurbines(ts => ts.filter((_, i) => i !== hit));
+      setTurbines((ts) => ts.filter((_, i) => i !== hit));
       setSelected(null);
     }
   };
 
   const deleteSelected = () => {
     if (selected === null || turbines.length <= 1) return;
-    setTurbines(ts => ts.filter((_, i) => i !== selected));
+    setTurbines((ts) => ts.filter((_, i) => i !== selected));
     setSelected(null);
   };
 
@@ -201,12 +233,15 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
 
   const importLayout = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
-    e.target.value = '';   // allow re-selecting the same file
+    e.target.value = ''; // allow re-selecting the same file
     if (!f) return;
     const reader = new FileReader();
     reader.onload = () => {
       const res = parseLayoutJson(String(reader.result ?? ''), { nx, ny, nz });
-      if (res.error || !res.turbines) { setLayoutError(res.error ?? 'Import failed.'); return; }
+      if (res.error || !res.turbines) {
+        setLayoutError(res.error ?? 'Import failed.');
+        return;
+      }
       setLayoutError(res.scaled ? 'Layout scaled to the current domain size.' : '');
       setTurbines(res.turbines);
       setSelected(null);
@@ -217,8 +252,10 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
 
   if (!open) {
     return (
-      <button onClick={() => setOpen(true)}
-        className="bg-black/50 backdrop-blur text-white text-xs border border-white/10 rounded px-3 py-1 hover:bg-white/10">
+      <button
+        onClick={() => setOpen(true)}
+        className="bg-black/50 backdrop-blur text-white text-xs border border-white/10 rounded px-3 py-1 hover:bg-white/10"
+      >
         🗺 Layout Editor
       </button>
     );
@@ -228,7 +265,9 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
     <div className="bg-gray-900/95 backdrop-blur border border-gray-700 rounded-xl p-3 text-white text-xs w-72">
       <div className="flex justify-between items-center mb-2">
         <span className="font-bold text-sm text-emerald-300">🗺 Turbine Layout Editor</span>
-        <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-white">✕</button>
+        <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-white">
+          ✕
+        </button>
       </div>
 
       <p className="text-[10px] text-gray-500 mb-2">
@@ -236,29 +275,34 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
       </p>
 
       <canvas
-        ref={canvasRef} width={CANVAS_W} height={CANVAS_H}
+        ref={canvasRef}
+        width={CANVAS_W}
+        height={CANVAS_H}
         className="w-full rounded-lg mb-2 cursor-crosshair border border-gray-700"
         style={{ imageRendering: 'pixelated' }}
-        onMouseDown={onMouseDown} onMouseMove={onMouseMove}
-        onMouseUp={onMouseUp} onMouseLeave={onMouseUp}
+        onMouseDown={onMouseDown}
+        onMouseMove={onMouseMove}
+        onMouseUp={onMouseUp}
+        onMouseLeave={onMouseUp}
         onContextMenu={onContextMenu}
       />
 
       <div className="flex gap-2 items-center mb-2">
         <span className="text-gray-400">{turbines.length} turbines</span>
-        {selected !== null && (
-          <span className="text-yellow-400">T{selected + 1} selected</span>
-        )}
+        {selected !== null && <span className="text-yellow-400">T{selected + 1} selected</span>}
         {selected !== null && turbines[selected] && (
           <label className="flex items-center gap-1 ml-1">
             <span className="text-gray-400">Yaw</span>
             <input
-              type="range" min={-30} max={30} step={1}
+              type="range"
+              min={-30}
+              max={30}
+              step={1}
               value={turbines[selected].yawDeg ?? 0}
               aria-label={`Yaw angle for turbine ${selected + 1}`}
-              onChange={e => {
+              onChange={(e) => {
                 const v = +e.target.value;
-                setTurbines(ts => ts.map((t, i) => i === selected ? { ...t, yawDeg: v } : t));
+                setTurbines((ts) => ts.map((t, i) => (i === selected ? { ...t, yawDeg: v } : t)));
               }}
               className="w-20 h-1 accent-yellow-400"
             />
@@ -266,12 +310,20 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
           </label>
         )}
         <div className="flex-1" />
-        <button disabled={selected === null || turbines.length <= 1} onClick={deleteSelected}
-          className="px-2 py-0.5 rounded text-[11px] border border-red-500/40 text-red-400 hover:bg-red-500/20 disabled:opacity-30">
+        <button
+          disabled={selected === null || turbines.length <= 1}
+          onClick={deleteSelected}
+          className="px-2 py-0.5 rounded text-[11px] border border-red-500/40 text-red-400 hover:bg-red-500/20 disabled:opacity-30"
+        >
           🗑 Delete
         </button>
-        <button onClick={() => { setTurbines(initialTurbines); setSelected(null); }}
-          className="px-2 py-0.5 rounded text-[11px] border border-gray-600 text-gray-400 hover:bg-white/10">
+        <button
+          onClick={() => {
+            setTurbines(initialTurbines);
+            setSelected(null);
+          }}
+          className="px-2 py-0.5 rounded text-[11px] border border-gray-600 text-gray-400 hover:bg-white/10"
+        >
           ↺ Reset
         </button>
       </div>
@@ -282,33 +334,51 @@ export default function TurbineLayoutEditor({ nx, ny, nz, initialTurbines, onApp
           aria-label="Load preset layout"
           className="bg-gray-800 border border-gray-600 rounded px-1.5 py-0.5 text-[11px] text-gray-300"
           defaultValue=""
-          onChange={e => { if (e.target.value) loadPreset(e.target.value as LayoutPresetId); e.target.value = ''; }}
+          onChange={(e) => {
+            if (e.target.value) loadPreset(e.target.value as LayoutPresetId);
+            e.target.value = '';
+          }}
         >
-          <option value="" disabled>Load preset…</option>
-          {LAYOUT_PRESETS.map(p => (
-            <option key={p.id} value={p.id}>{p.label}</option>
+          <option value="" disabled>
+            Load preset…
+          </option>
+          {LAYOUT_PRESETS.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
           ))}
         </select>
         <div className="flex-1" />
-        <button onClick={exportLayout}
-          className="px-2 py-0.5 rounded text-[11px] border border-gray-600 text-gray-300 hover:bg-white/10">
+        <button
+          onClick={exportLayout}
+          className="px-2 py-0.5 rounded text-[11px] border border-gray-600 text-gray-300 hover:bg-white/10"
+        >
           ⬇ JSON
         </button>
-        <button onClick={() => importRef.current?.click()}
-          className="px-2 py-0.5 rounded text-[11px] border border-gray-600 text-gray-300 hover:bg-white/10">
+        <button
+          onClick={() => importRef.current?.click()}
+          className="px-2 py-0.5 rounded text-[11px] border border-gray-600 text-gray-300 hover:bg-white/10"
+        >
           ⬆ JSON
         </button>
-        <input ref={importRef} type="file" accept=".json,application/json" className="hidden"
-          onChange={importLayout} />
+        <input
+          ref={importRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={importLayout}
+        />
       </div>
-      {layoutError && (
-        <p className="text-[10px] text-amber-400 mb-2">{layoutError}</p>
-      )}
+      {layoutError && <p className="text-[10px] text-amber-400 mb-2">{layoutError}</p>}
 
       <button
         disabled={turbines.length === 0}
-        onClick={() => { onApplyLayout(turbines); setOpen(false); }}
-        className="w-full py-1.5 rounded text-[11px] font-semibold border bg-emerald-500/20 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40">
+        onClick={() => {
+          onApplyLayout(turbines);
+          setOpen(false);
+        }}
+        className="w-full py-1.5 rounded text-[11px] font-semibold border bg-emerald-500/20 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40"
+      >
         ✓ Apply Layout &amp; Restart
       </button>
     </div>
