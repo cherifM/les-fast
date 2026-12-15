@@ -10,6 +10,7 @@ import {
 } from '../solver/lbmD3Q19';
 import { LbmD3Q27Solver } from '../solver/lbmD3Q27';
 import { SolverMetrics, type TurbineMetrics } from '../solver/SolverMetrics';
+import { DiagnosticsMonitor, type DiagSample } from '../solver/Diagnostics';
 import { Renderer3D } from '../render/renderer3D';
 import { ParticleSystem } from '../render/ParticleSystem';
 import { IsoSurfaceExtractor } from '../render/isoSurface';
@@ -53,6 +54,9 @@ type AnyLbmSolver = {
   updateParams: (p: Partial<SolverParams>) => void;
   updateTurbineYaw: (index: number, yawDeg: number) => void;
   destroy: () => void;
+  ping: boolean;
+  fA: GPUBuffer;
+  fB: GPUBuffer;
   macro: GPUBuffer;
   turbineBuffer: GPUBuffer;
   paramsBuffer: GPUBuffer;
@@ -177,6 +181,7 @@ export default function OffshoreWindFarmLab() {
   const isoLevelRef = useRef(stored.isoLevel ?? 0.15);
   const isoExtractorRef = useRef<IsoSurfaceExtractor | null>(null);
   const lastIsoFrameRef = useRef(-1000);
+  const lastDiagFrameRef = useRef(-1000);
   const gustAmpRef = useRef(stored.gustAmp ?? 0);
   const gustPeriodRef = useRef(stored.gustPeriod ?? 1200);
   const gustWasActiveRef = useRef(false);
@@ -348,6 +353,12 @@ export default function OffshoreWindFarmLab() {
     } catch {
       /* already destroyed */
     }
+    try {
+      diagRef.current?.destroy();
+    } catch {
+      /* already destroyed */
+    }
+    diagRef.current = null;
     solverRef.current = null;
     metricsRef.current = null;
     rend3DRef.current = null;
@@ -393,6 +404,12 @@ export default function OffshoreWindFarmLab() {
       let psys: ParticleSystem | null = null;
       const cleanupPartials = () => {
         try {
+          diagRef.current?.destroy();
+        } catch {
+          /* ignore */
+        }
+        diagRef.current = null;
+        try {
           psys?.destroy();
         } catch {
           /* ignore */
@@ -433,6 +450,18 @@ export default function OffshoreWindFarmLab() {
           return false;
         }
         solverRef.current = solver;
+        diagRef.current = new DiagnosticsMonitor(
+          device,
+          solver.fA,
+          solver.fB,
+          solver.macro,
+          nx,
+          ny,
+          nz,
+          sType === 'd3q27-trt' ? 27 : 19,
+        );
+        setDiag(null);
+        setDiagAlert('');
 
         // Warm-up
         for (let i = 0; i < 16; i++) {
@@ -529,6 +558,9 @@ export default function OffshoreWindFarmLab() {
     perfPending: false,
   });
   // GPU timestamp perf HUD (created in mount effect when supported)
+  const diagRef = useRef<DiagnosticsMonitor | null>(null);
+  const [diag, setDiag] = useState<DiagSample | null>(null);
+  const [diagAlert, setDiagAlert] = useState('');
   const perfQuerySetRef = useRef<GPUQuerySet | null>(null);
   const perfResolveRef = useRef<GPUBuffer | null>(null);
   const perfStagingRef = useRef<GPUBuffer | null>(null);
@@ -536,7 +568,9 @@ export default function OffshoreWindFarmLab() {
     solver: number;
     particles: number;
     render: number;
+    mlups: number;
   } | null>(null);
+  const perfTrackRef = useRef({ step: 0, t: 0 });
   const frame = useCallback(function frame() {
     rafRef.current = requestAnimationFrame(frame);
     const st = frameStateRef.current;
@@ -595,6 +629,7 @@ export default function OffshoreWindFarmLab() {
 
     // Hoisted: metrics readback runs after submit(), outside the running block
     const met = metricsRef.current;
+    let diagDue = false;
     let pendingMetrics: {
       snap: number;
       genAtDispatch: number;
@@ -721,6 +756,14 @@ export default function OffshoreWindFarmLab() {
           .catch(() => {});
       }
 
+      // Diagnostics (every ~120 steps; newest populations per solver.ping)
+      diagDue = false;
+      if (diagRef.current && frameRef.current - lastDiagFrameRef.current >= 120) {
+        lastDiagFrameRef.current = frameRef.current;
+        diagRef.current.dispatch(enc, solver.ping);
+        diagDue = true;
+      }
+
       // Particle advection locked to accumulated solver time
       const psys = particleRef.current;
       if (psys)
@@ -777,12 +820,43 @@ export default function OffshoreWindFarmLab() {
           const partMs = ms(ts[1], ts[2]);
           const renderMs = ms(ts[2], ts[3]);
           if (solverMs !== null && partMs !== null && renderMs !== null) {
-            setPerfHud({ solver: solverMs, particles: partMs, render: renderMs });
+            // MLUPS from wall-clock step rate between perf samples
+            const nowMs = performance.now();
+            const track = perfTrackRef.current;
+            const cells = solver.params.nx * solver.params.ny * solver.params.nz;
+            let mlups = 0;
+            if (track.t > 0 && nowMs > track.t) {
+              mlups = ((frameRef.current - track.step) * cells) / ((nowMs - track.t) / 1000) / 1e6;
+            }
+            track.step = frameRef.current;
+            track.t = nowMs;
+            setPerfHud({ solver: solverMs, particles: partMs, render: renderMs, mlups });
           }
         })
         .catch(() => {
           st.perfPending = false;
         });
+    }
+
+    // Diagnostics readback AFTER submit (same rule as metrics)
+    if (diagDue && diagRef.current) {
+      const genAtDiag = genRef.current;
+      diagRef.current
+        .read()
+        .then((s) => {
+          if (!s || genRef.current !== genAtDiag) return;
+          setDiag(s);
+          if (s.nanCells > 0 || s.mach > 0.6) {
+            setRunning(false);
+            runningRef.current = false;
+            setDiagAlert(
+              s.nanCells > 0
+                ? `⚠ Diagnostics: ${s.nanCells} NaN cells — simulation paused`
+                : `⚠ Diagnostics: Mach ${s.mach.toFixed(2)} too high — simulation paused`,
+            );
+          }
+        })
+        .catch(() => {});
     }
 
     // Metrics readback AFTER submit (see note at dispatch site above)
@@ -1319,7 +1393,21 @@ export default function OffshoreWindFarmLab() {
               >
                 GPU solve {perfHud.solver.toFixed(1)}ms · part {perfHud.particles.toFixed(1)}ms ·
                 draw {perfHud.render.toFixed(1)}ms
+                {perfHud.mlups > 0 && <> · {perfHud.mlups.toFixed(1)} MLUPS</>}
               </p>
+            )}
+            {diag && (
+              <p
+                className="text-[10px] font-mono text-slate-500 mt-0.5"
+                title="Diagnostics (strided GPU sample): max Mach, mass drift vs initial rho=1, mean kinetic energy, NaN cells, negative-population fraction"
+              >
+                Mach {diag.mach.toFixed(2)} · Δmass {diag.massDriftPct >= 0 ? '+' : ''}
+                {diag.massDriftPct.toFixed(1)}% · KE {diag.keMean.toExponential(1)} · NaN{' '}
+                {diag.nanCells}
+              </p>
+            )}
+            {diagAlert && (
+              <p className="text-[11px] font-semibold text-red-400 mt-1">{diagAlert}</p>
             )}
           </div>
 

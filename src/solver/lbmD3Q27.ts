@@ -8,6 +8,7 @@ export {
 } from './lbmD3Q19';
 import { inflowProfileScale, type StepTimestamps } from './lbmD3Q19';
 
+export { CX as D3Q27_CX, CY as D3Q27_CY, CZ as D3Q27_CZ };
 // D3Q27 velocity tables — must match lbmD3Q27.wgsl exactly
 const Q = 27;
 const CX = [

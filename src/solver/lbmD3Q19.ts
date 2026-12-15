@@ -65,6 +65,7 @@ export type Turbine = {
   yawDeg: number;
 };
 
+export { CX as D3Q19_CX, CY as D3Q19_CY, CZ as D3Q19_CZ };
 // D3Q19 directions (must match the WGSL shader tables exactly)
 const CX = [0, 1, -1, 0, 0, 0, 0, 1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0];
 const CY = [0, 0, 0, 1, -1, 0, 0, 1, -1, -1, 1, 0, 0, 0, 0, 1, -1, 1, -1];
