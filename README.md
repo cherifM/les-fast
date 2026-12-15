@@ -173,8 +173,12 @@ U(z) = U_hub × ln(z/z₀) / ln(z_hub/z₀)
 ```
 
 Monin-Obukhov stability correction (Businger-Dyer):
-- Stable (L>0): `φ_m = 1/(1 + 5ζ)` — suppresses turbulence
-- Unstable (L<0): `φ_m = (1−16ζ)^(−¼)` — enhances convective mixing
+- Stable (L>0): turbulence multiplier `1/φ_m = 1/(1 + 5ζ)` — suppresses turbulence
+- Unstable (L<0): turbulence multiplier `1/φ_m = (1−16ζ)^(−¼)` — enhances convective mixing
+
+(The multipliers above are the reciprocal of the Businger–Dyer φ_m profile
+function, applied to inflow turbulence intensity; the mean profile itself uses
+the integrated ψ_m correction.)
 
 ---
 

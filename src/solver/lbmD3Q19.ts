@@ -22,6 +22,7 @@ export type SolverParams = {
   roughness?: number; // roughness length z0 in lattice cells (default 0.5)
   stabilityL?: number; // Monin-Obukhov length in cells; >0 stable (default 0=neutral)
   hubHeight?: number; // reference (hub) height in cells for the log-law profile (default nz*0.5)
+  geoForce?: number; // geostrophic pressure-gradient accel. along mean wind (default 0)
 };
 
 // ── Shared ABL inflow profile (log-law + Monin-Obukhov ψm) ────
@@ -327,7 +328,7 @@ export class LbmD3Q19Solver {
 
   uploadParams(offset = 0) {
     const p = this.params;
-    const data = new Float32Array(17);
+    const data = new Float32Array(18);
     data[0] = p.nx;
     data[1] = p.ny;
     data[2] = p.nz;
@@ -345,6 +346,7 @@ export class LbmD3Q19Solver {
     data[14] = p.roughness ?? 0.5;
     data[15] = p.stabilityL ?? 0;
     data[16] = p.hubHeight ?? p.nz * 0.5;
+    data[17] = p.geoForce ?? 0;
     // Slot 0 is the canonical copy read by external consumers (metrics);
     // per-step writes target rotating slots via the `offset` argument.
     this.device.queue.writeBuffer(this.paramsBuffer, offset, data);

@@ -70,8 +70,8 @@ export class SolverMetrics {
         { binding: 0, resource: { buffer: macroBuffer } },
         { binding: 1, resource: { buffer: turbineBuffer } },
         { binding: 2, resource: { buffer: this.metricsGPU } },
-        // Explicit 68-byte slot-0 view (17 × f32 Params) — never bind the whole ring
-        { binding: 3, resource: { buffer: paramsBuffer, offset: 0, size: 68 } },
+        // Explicit 72-byte slot-0 view (18 × f32 Params) — never bind the whole ring
+        { binding: 3, resource: { buffer: paramsBuffer, offset: 0, size: 72 } },
       ],
     });
   }

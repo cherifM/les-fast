@@ -87,6 +87,8 @@ type StoredSettings = {
   gustPeriod?: number;
   isoEnabled?: boolean;
   isoLevel?: number;
+  geoForce?: number;
+  piEnabled?: boolean;
   layout?: { domain: { nx: number; ny: number; nz: number }; turbines: Turbine[] } | null;
 };
 function readStoredSettings(): StoredSettings {
@@ -110,6 +112,7 @@ function readStoredSettings(): StoredSettings {
       gustAmp: num(parsed.gustAmp),
       gustPeriod: num(parsed.gustPeriod),
       isoLevel: num(parsed.isoLevel),
+      geoForce: num(parsed.geoForce),
       domainIdx: num(parsed.domainIdx),
     };
   } catch {
@@ -177,6 +180,10 @@ export default function OffshoreWindFarmLab() {
   // Wake iso-surface overlay
   const [isoEnabled, setIsoEnabled] = useState(stored.isoEnabled ?? false);
   const [isoLevel, setIsoLevel] = useState(stored.isoLevel ?? 0.15);
+  const [geoForce, setGeoForce] = useState(stored.geoForce ?? 0);
+  const [piEnabled, setPiEnabled] = useState(stored.piEnabled ?? false);
+  const geoForceRef = useRef(stored.geoForce ?? 0);
+  const piEnabledRef = useRef(stored.piEnabled ?? false);
   const isoEnabledRef = useRef(stored.isoEnabled ?? false);
   const isoLevelRef = useRef(stored.isoLevel ?? 0.15);
   const isoExtractorRef = useRef<IsoSurfaceExtractor | null>(null);
@@ -271,6 +278,10 @@ export default function OffshoreWindFarmLab() {
     isoLevelRef.current = isoLevel;
     if (!isoEnabled) rend3DRef.current?.setIsoMesh(null);
   }, [isoEnabled, isoLevel]);
+  useEffect(() => {
+    geoForceRef.current = geoForce;
+    piEnabledRef.current = piEnabled;
+  }, [geoForce, piEnabled]);
 
   // Persist settings + custom layout (debounced)
   useEffect(() => {
@@ -296,6 +307,8 @@ export default function OffshoreWindFarmLab() {
           gustPeriod,
           isoEnabled,
           isoLevel,
+          geoForce,
+          piEnabled,
           layout: ct
             ? { domain: { nx: preset.nx, ny: preset.ny, nz: preset.nz }, turbines: ct }
             : null,
@@ -324,6 +337,8 @@ export default function OffshoreWindFarmLab() {
     gustPeriod,
     isoEnabled,
     isoLevel,
+    geoForce,
+    piEnabled,
   ]);
 
   // ── Teardown: destroy every GPU buffer owned by the current sim ──────────
@@ -395,6 +410,7 @@ export default function OffshoreWindFarmLab() {
         wakeStrength: 0.72,
         yawOffset: 0,
         hubHeight: turbines[0]?.hubHeight ?? nz * 0.5,
+        geoForce: geoForceRef.current,
         ...initParams,
       };
 
@@ -846,6 +862,12 @@ export default function OffshoreWindFarmLab() {
         .then((s) => {
           if (!s || genRef.current !== genAtDiag) return;
           setDiag(s);
+          // PI hub-speed control: integral-only adjustment of geostrophic
+          // forcing toward the target hub speed (probe is freestream-side)
+          if (piEnabledRef.current) {
+            const err = windSpdRef.current * PHYS_TO_LAT - s.hubSpeed;
+            setGeoForce((prev) => Math.min(0.001, Math.max(0, prev + 0.01 * err)));
+          }
           if (s.nanCells > 0 || s.mach > 0.6) {
             setRunning(false);
             runningRef.current = false;
@@ -1044,6 +1066,7 @@ export default function OffshoreWindFarmLab() {
       coriolisF,
       roughness,
       stabilityL,
+      geoForce,
     };
     try {
       await startSim(
@@ -1069,6 +1092,7 @@ export default function OffshoreWindFarmLab() {
     coriolisF,
     roughness,
     stabilityL,
+    geoForce,
     startSim,
     destroySimObjects,
   ]);
@@ -1182,6 +1206,9 @@ export default function OffshoreWindFarmLab() {
   useEffect(() => {
     upd({ stabilityL });
   }, [stabilityL, upd]);
+  useEffect(() => {
+    upd({ geoForce });
+  }, [geoForce, upd]);
   // Keep particle seeding/speed colour in sync with the wind (reseeds on dir change)
   useEffect(() => {
     particleRef.current?.setWind(windSpeedMs * PHYS_TO_LAT, windDir);
@@ -1474,6 +1501,26 @@ export default function OffshoreWindFarmLab() {
                 digits={0}
                 onChange={setGustPeriod}
               />
+              <Slider
+                label="Geo force"
+                value={geoForce * 10000}
+                min={-10}
+                max={10}
+                step={0.5}
+                unit="×10⁻⁴"
+                digits={1}
+                onChange={(v) => setGeoForce(v / 10000)}
+              />
+              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={piEnabled}
+                  onChange={(e) => setPiEnabled(e.target.checked)}
+                  aria-label="PI hub-speed control"
+                  className="accent-cyan-400"
+                />
+                PI hub-speed control (geostrophic)
+              </label>
             </Section>
             <Section title="Farm">
               <Slider

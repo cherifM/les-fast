@@ -65,7 +65,9 @@ export class DiagnosticsMonitor {
     this.nCells = nx * ny * nz;
     this.qCount = qCount;
     this.stride = Math.max(1, Math.floor(this.nCells / TARGET_SAMPLES));
-    const hubCell = Math.round(nz * 0.5) * ny * nx + Math.floor(ny / 2) * nx + Math.floor(nx / 2);
+    // Probe in the freestream near the south edge at hub height (outside
+    // the turbine rows) — used by the PI hub-speed controller.
+    const hubCell = Math.round(nz * 0.5) * ny * nx + Math.min(4, ny - 1) * nx + Math.floor(nx / 2);
     this.hubOffsetBytes = hubCell * 16;
 
     const tables =
@@ -158,7 +160,6 @@ export class DiagnosticsMonitor {
       this.hubStaging.unmap();
 
       const dv = new DataView(buf);
-      const f32 = (o: number) => dv.getFloat32(o, true);
       const u32 = (o: number) => dv.getUint32(o, true);
       const sampled = u32(28);
       if (sampled === 0) return null;

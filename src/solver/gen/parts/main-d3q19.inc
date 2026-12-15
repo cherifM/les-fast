@@ -24,12 +24,25 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pos = vec3<f32>(f32(gid.x), f32(gid.y), f32(gid.z)) * params.dx;
   let fCor     = params.coriolisF;
   let coriolis = vec3<f32>(fCor * u.y, -fCor * u.x, 0.0);
-  let Fvec     = actuatorForce(pos, u) + coriolis;
+  let Fvec     = actuatorForce(pos, u) + coriolis + extraForces(gid, u);
   let uHalf    = u + Fvec * (0.5 * params.dt / rho);   // half-force velocity
 
-  // ── Smagorinsky SGS ─────────────────────────────────────────
-  let SM    = computeStrainMag(gid);
-  let tau   = clamp(smagorinskyTau(SM), 0.60, 1.96);
+  // Hou non-equilibrium strain: Pi from streamed f vs feq(rho, u)
+  var pxx = 0.0; var pyy = 0.0; var pzz = 0.0;
+  var pxy = 0.0; var pxz = 0.0; var pyz = 0.0;
+  for (var q = 0u; q < Q; q++) {
+    let fnEq = f[q] - equilibrium(q, rho, u);
+    let cv = vec3<f32>(f32(cxi(q)), f32(cyi(q)), f32(czi(q)));
+    pxx += fnEq * cv.x * cv.x;
+    pyy += fnEq * cv.y * cv.y;
+    pzz += fnEq * cv.z * cv.z;
+    pxy += fnEq * cv.x * cv.y;
+    pxz += fnEq * cv.x * cv.z;
+    pyz += fnEq * cv.y * cv.z;
+  }
+  let pi2 = pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz);
+  // ── Smagorinsky SGS (Hou) ────────────────────────────────────
+  let tau   = clamp(tauFromPi2(pi2, rho), 0.60, 1.96);
   let omega = 1.0 / tau;
 
   // ── BGK collision with Guo forcing ───────────────────────────

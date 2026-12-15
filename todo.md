@@ -209,7 +209,7 @@ Everything from the remaining-items list that is implementable in-repo:
   time-averaged sampling (documented).
 
 ## Still open (needs hardware/time beyond this session)
-- ~~Time-averaged wake validation campaign (TI>0 sampling)~~ — DONE (Review 6)
+- ~~Time-averaged wake validation campaign (TI>0 sampling)~~ — DONE (Review 6, 7)
 - ~~Smagorinsky strain from streamed fields~~ — investigated: streamed-field
   strain tripped the GPU watchdog (D3Q27 device-lost at first dispatch);
   reverted to neighbour-moment lag, documented in `common-tail.inc`.
@@ -243,6 +243,36 @@ Everything from the remaining-items list that is implementable in-repo:
 - **Extraction**: `HelpOverlay`, `useKeyboardShortcuts`, `useVideoRecorder`.
 - **CI**: E2E matrix ubuntu/windows/macos.
 - Vitest scoped to `tests/` (was swallowing the Playwright spec). 33 tests.
+
+---
+
+# Review 7 — ideas.md verification ladder + physics upgrades (2026-12-15)
+
+Implemented from `ideas.md` in its suggested order (smart subset):
+
+1. **Diagnostics + MLUPS**: GPU diagnostics monitor (Mach, mass drift, KE,
+   NaN/neg-pop counts, hub probe) with HUD + auto-pause guard; MLUPS in perf
+   HUD. Bench on RADV iGPU: D3Q27 177 MLUPS, D3Q19 340 MLUPS — after fixing
+   a 19× slowdown from per-call WGSL table-array construction (now global
+   const arrays). See `docs/PERFORMANCE.md`.
+2. **Kernel checks**: lattice isotropy/moments unit tests (both lattices),
+   TRT Λ formula test, and a Playwright kernel test comparing the real
+   D3Q19 WGSL against a float64 CPU reference (interior, <2e-4) — passes
+   on real GPU. Smoke test now also asserts finite metrics.
+3. **Physics**: Hou non-equilibrium strain (local/streamed, replaces
+   finite-difference lag); divergence-free curl inflow turbulence;
+   regularized (Hermite-projected) inflow; sponge + top damping layers;
+   free-slip bottom + log-law wall stress (Moeng-style); actuator Ct′
+   correction — validation centreline deficit now tracks Gaussian within
+   ~10–20% to 5D (was 2–3× weak); geostrophic forcing param + PI
+   hub-speed control (freestream probe). φ_m relabelled as 1/φ_m
+   turbulence multiplier in README/code.
+4. Deliberately NOT done (documented): cumulant/RR collision (TRT τ₀=0.60
+   is the safe baseline per ideas.md itself), Mann/precursor inflow
+   (curl turbulence is the cheap divergence-free step), layout rotation
+   for sweeps (direction-aware BCs mitigate), convective outlet
+   (sponge covers the robust 80%), thermal D3Q7 (stability multiplier
+   retained, correctly labelled).
 
 ---
 

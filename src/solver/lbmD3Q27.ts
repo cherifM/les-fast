@@ -244,7 +244,7 @@ export class LbmD3Q27Solver {
 
   uploadParams(offset = 0) {
     const p = this.params;
-    const d = new Float32Array(17);
+    const d = new Float32Array(18);
     d[0] = p.nx;
     d[1] = p.ny;
     d[2] = p.nz;
@@ -262,6 +262,7 @@ export class LbmD3Q27Solver {
     d[14] = p.roughness ?? 0.5;
     d[15] = p.stabilityL ?? 0;
     d[16] = p.hubHeight ?? p.nz * 0.5;
+    d[17] = p.geoForce ?? 0;
     // Slot 0 is the canonical copy read by external consumers (metrics);
     // per-step writes target rotating slots via the `offset` argument.
     this.device.queue.writeBuffer(this.paramsBuffer, offset, d);

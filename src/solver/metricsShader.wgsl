@@ -7,7 +7,7 @@
 // and averages the disc-normal (axial) velocity component.
 
 struct Params  { nx:f32,ny:f32,nz:f32,dx:f32, dt:f32,windSpeed:f32,wDir:f32,ti:f32,
-                 cs:f32,ws:f32,tc:f32,time:f32, yaw:f32,p1:f32,p2:f32,p3:f32, hubH:f32 };
+                 cs:f32,ws:f32,tc:f32,time:f32, yaw:f32,p1:f32,p2:f32,p3:f32, hubH:f32, geoF:f32 };
 struct Turbine { x:f32,y:f32,z:f32,radius:f32, hubH:f32,ct:f32,yawDeg:f32,pad:f32 };
 struct Metrics { uDisc:f32, power:f32, thrust:f32, count:f32 };
 

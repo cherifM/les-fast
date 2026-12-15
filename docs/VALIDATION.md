@@ -14,9 +14,40 @@ sampling the hub-height centreline velocity downstream of one turbine.
 - Analytical references: Bastankhah & Porté-Agel Gaussian and Jensen
   top-hat, wake decay k = 0.04, same formulas as `WakeComparisonPanel`
 
-## Results (TI = 0, laminar inflow)
+## Results (TI = 0, laminar inflow) — current solver (Ct′ + wall model)
 
-Centreline velocity deficit `1 − U/U_hub` at hub height:
+Centreline velocity deficit `1 − U/U_hub` at hub height, 1000 steps,
+wakeStrength = 1.0, with the Shapiro Ct′ actuator correction and the
+free-slip + log-law wall-stress bottom condition:
+
+| Downstream | Sim (LBM) | Gaussian | Jensen |
+|-----------:|----------:|---------:|-------:|
+| +10 cells (0.8D)  | 0.348 | 0.432 | 0.467 |
+| +20 cells (1.7D)  | 0.254 | 0.286 | 0.413 |
+| +30 cells (2.5D)  | 0.189 | 0.207 | 0.369 |
+| +40 cells (3.3D)  | 0.147 | 0.158 | 0.331 |
+| +60 cells (5.0D)  | 0.097 | 0.101 | 0.271 |
+| +80 cells (6.7D)  | 0.057 | 0.071 | 0.226 |
+| +100 cells (8.3D) | 0.008 | 0.052 | 0.191 |
+
+Lateral profile at +40 (sim): dy=0 → 0.147, dy=±6 → 0.086, dy=±12 → 0.004
+(wake wider than Gaussian laterally, centreline decay matches well).
+
+### Previous solver (pre-Ct′, bounce-back wall, 3000 steps) for contrast
+
+| Downstream | Sim (old) | Gaussian |
+|-----------:|----------:|---------:|
+| +10 cells  | 0.192 | 0.432 |
+| +20 cells  | 0.127 | 0.286 |
+| +40 cells  | 0.051 | 0.158 |
+| +60 cells  | 0.014 | 0.101 |
+| +100 cells | −0.017 | 0.052 |
+
+The Ct′ = Ct/(1−a)² correction (a from momentum theory) plus the
+wall-stress bottom condition moved the centreline deficit from
+~40% of Gaussian to within ~10–20% out to 5D.
+
+## Previous results (TI = 0, laminar inflow, superseded)
 
 | Downstream | Sim (LBM) | Gaussian | Jensen |
 |-----------:|----------:|---------:|-------:|
@@ -94,10 +125,9 @@ in a row against `WakeComparisonPanel`'s Gaussian curve.
 
 ## Bottom line
 
-Qualitatively the sim produces a physically-shaped wake (max deficit
-just downstream of the rotor, lateral Gaussian-ish falloff, recovery
-downstream) with the correct sign/scaling, but quantitatively it
-under-predicts analytical deficits by roughly 2–3× at this grid
-resolution and viscosity. Treat analytical-model comparisons in the UI
-as order-of-magnitude references, not ground truth, and expect closer
-agreement on finer domains (Large) where R ≈ 12 cells.
+With the Ct′ actuator correction and the wall-stress bottom condition,
+the centreline deficit tracks the Gaussian model within ~10–20% out to
+5D at this coarse resolution (R = 6 cells); the wake remains somewhat
+wider laterally than Gaussian and recovers fully by ~8D. Analytical
+comparisons in the UI are therefore useful engineering references, with
+the caveats above (viscosity floor, coarse rotor, TI averaging).

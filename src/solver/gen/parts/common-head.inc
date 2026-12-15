@@ -7,6 +7,7 @@ struct Params {
   roughness:  f32,   // roughness length z0 in lattice cells (sea ≈ 0.5 cell ≈ 0.005 m)
   stabilityL: f32,   // Monin-Obukhov length (lattice cells): >0 stable, <0 unstable, 0 neutral
   hubHeight:  f32,   // hub/reference height in cells for the log-law profile
+  geoForce:   f32,   // geostrophic pressure-gradient accel. along mean wind (lattice)
 };
 struct Turbine {
   x: f32, y: f32, z: f32, radius: f32,
