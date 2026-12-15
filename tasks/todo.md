@@ -31,3 +31,87 @@ never presented → flicker. Worse on Windows because readback latency is higher
 - Verified: `npx tsc --noEmit` clean; `npx vite build` succeeds.
 - Not testable headless — needs a retest on the Windows machine.
 
+
+---
+
+# Plan: transient / acoustics / work reduction — branch experiments (step by step)
+
+Robustness + accuracy are hard gates: an experiment merges to `main` only if it
+passes them; otherwise the branch is deleted and the rejection is recorded here
+(same precedent as the reverted regularised-BGK experiment). One change per
+branch, branched from current `main`. Nothing here is implemented yet — this
+plan awaits user approval before any branch is created.
+
+## Grounding in current code (`main@5fdb13c`)
+- Already done: ABL log-law init via `inflowProfileScale()` + Charnock
+  `effectiveRoughness()` in both `_initDistributions()`; sinusoidal TI seed
+  perturbations; downstream/top sponge in `extraForces` (0.03 / 0.02);
+  regularised inlet populations.
+- Not done: ρ=1 everywhere at init; init perturbations are independent sines,
+  NOT divergence-free (the WGSL `turbFluc` curl form is not mirrored in TS
+  init); no wake-deficit initial field; no precursor; no grid sequencing.
+- Acoustics: outlet is zero-gradient pull in `streamedPop` (reflective for
+  sound); top/bottom are specular mirrors; D3Q27 TRT `ω−` is slaved to the
+  Smagorinsky `ω+` through Λ=3/16, so bulk viscosity is NOT independent;
+  D3Q19 BGK single-ω has no bulk/shear split at all.
+- Measurement assets already exist: `/tmp/opencode/wgsltest/{tg,pulse,disc,
+  bench,profile}.html`, `DiagnosticsMonitor` (Mach, mass drift, NaN),
+  `WakeComparisonPanel.farmDeficit` (Bastankhah Gaussian, unit-tested),
+  Phase A gates in `docs/VALIDATION.md`.
+
+## Universal per-branch gate (all branches)
+1. `npm test` (42 unit), `typecheck`, `lint`, `build` green; `npm run gen:shaders`
+   + clean `git diff` if WGSL parts touched; Naga shader validation.
+2. Physics spot-checks vs `main` baseline long run: steady disc power/thrust
+   and hub speed within ~2%, no NaN/Mach>0.6 in `DiagnosticsMonitor`, mass
+   drift not worse.
+3. The branch's own metric (below) must show a real improvement — "no harm"
+   alone does not justify a merge.
+4. Record numbers + merge/reject decision in this file's Review section.
+
+## Branches, in order
+- [ ] **0. `exp/baseline-transient-harness`** (prerequisite, no solver change):
+      quantify today's transient — steps until disc power / hub speed settle
+      within a few % of the long-run mean, initial Mach/density ringing decay.
+      Without this baseline no later "win" is claimable.
+- [ ] **1. `exp/smart-init-wake`** (highest expected win, init-only, zero risk
+      to steady physics): multiply the ABL init field by
+      `(1 − farmDeficit(x,y,z))` per cell (shared helper in `lbmD3Q19.ts`,
+      used by both solvers; Gaussian model, k≈0.04). Unit tests: zero deficit
+      upstream of every turbine, peak at wake centreline, superposition cap.
+      Gate: time-to-steady ↓ vs branch 0; steady values unchanged (gate 2).
+- [ ] **2a. `exp/divfree-init`**: mirror the WGSL curl (`turbFluc` at t=0)
+      in the TS init perturbations so the initial field is divergence-free.
+      Cheap; likely part of the acoustic shock actually comes from here.
+- [ ] **2b. `exp/consistent-pressure`** (test honestly, may be a small win):
+      ρ_init from Bernoulli of the initial field,
+      `ρ ≈ 1 − |u|²/(2cs²)`, vs ρ=1. Note at u_lat=0.1 this is only ~1.5%
+      and the ABL is sheared/turbulent, not irrotational — measure initial
+      density-ringing amplitude in the harness; keep only if it clearly drops.
+- [ ] **3. `exp/bulk-viscosity`** (D3Q27 first): decouple the trace/bulk mode
+      from shear (separate τ_bulk < τ_shear → higher bulk viscosity) instead
+      of Λ-slaved ω−. Sweep τ_bulk; measure acoustic-pulse decay (`pulse.html`)
+      AND Taylor–Green decay + disc momentum (bulk must not damp physical
+      shear/vorticity). D3Q19 BGK cannot do this without MRT — defer unless
+      D3Q27 proves the win. Separate sub-branch `exp/outlet-sponge`: sweep
+      downstream sponge strength/width and outlet treatment; pulse-reflection
+      vs last-turbine wake damping tradeoff.
+- [ ] **4. `exp/grid-sequencing`**: spin up on Small preset, transfer to
+      Medium/Large (first via macro→equilibrium reconstruction; full-f
+      interpolation only if the cheap version proves insufficient). Gate:
+      total wall-time to steady (coarse + transfer + fine) < fine-only.
+      Plumbing lives in `startSim`/restart path.
+- [ ] **5. `exp/higher-ma`** (expected: reject under robustness rule):
+      regularised/TRT at u_lat 0.15+ with Ma² error quantified vs baseline.
+      Precedent: RR-BGK at τ₀=0.52/0.56 diverged at 18 m/s and was reverted.
+      Only resurrects if branches 1–3 + TRT stability margins prove it safe
+      at 18–20 m/s; default mapping `PHYS_TO_LAT` stays untouched otherwise.
+- [ ] **6. `exp/precursor-abl`** (defer; largest infra): periodic precursor
+      box + saved snapshot reused as init/inflow planes. Conflicts with the
+      current direction-aware inflow/periodic-lateral BCs (needs fringe/
+      recycling); cache invalidation on any ABL param change. Revisit only
+      after 1–4 are measured.
+- [ ] **7. multi-level refinement — recommend NOT doing**: multi-block AMR
+      with per-level dt is a kernel-architecture rewrite in our single-kernel
+      WGSL design; accuracy/robustness risk dwarfs the payoff here. The cheap
+      proxy is branch 4 (shorter/coarser spin-up, then extend).
