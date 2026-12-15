@@ -87,7 +87,7 @@ export default function LbmConfig({
       </button>
 
       {open && (
-        <div className="mt-1 bg-gray-900/95 backdrop-blur border border-gray-700 rounded-lg p-3 w-72 flex flex-col gap-3 text-sm">
+        <div className="mt-1 bg-gray-900/95 backdrop-blur border border-gray-700 rounded-lg p-3 w-[min(288px,92vw)] flex flex-col gap-3 text-sm">
           {/* Solver type */}
           <div>
             <div className="text-xs text-gray-400 mb-1 font-semibold">SOLVER / COLLISION MODEL</div>

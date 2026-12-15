@@ -1,5 +1,5 @@
 import shaderCode from './metricsShader.wgsl?raw';
-import type { Turbine } from './lbmD3Q19';
+import { MAX_TURBINES, type Turbine } from './lbmD3Q19';
 
 export interface TurbineMetrics {
   uDisc: number; // disc-averaged velocity [lattice units]
@@ -30,7 +30,7 @@ export class SolverMetrics {
   }
 
   async initialise(macroBuffer: GPUBuffer, turbineBuffer: GPUBuffer, paramsBuffer: GPUBuffer) {
-    const N = Math.max(1, this.turbines.length);
+    const N = Math.max(MAX_TURBINES, this.turbines.length); // capacity for runtime add/remove
     const stride = 16; // sizeof(Metrics) = 4 × f32
 
     this.metricsGPU = this.device.createBuffer({

@@ -63,6 +63,11 @@ export class Renderer3D {
     );
   }
 
+  /** Update the turbine count uniform (runtime add/remove of turbines). */
+  setTurbineCount(n: number) {
+    this.turbCount = n;
+  }
+
   /** Call after ParticleSystem.initialise() to wire particle trails into the renderer */
   setParticleBuffer(buf: GPUBuffer, headBuf?: GPUBuffer) {
     this.particleBuf = buf;

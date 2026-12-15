@@ -179,7 +179,7 @@ export default function WakeComparisonPanel({
   }
 
   return (
-    <div className="bg-gray-900/95 backdrop-blur border border-gray-700 rounded-xl p-3 text-white text-xs w-80">
+    <div className="bg-gray-900/95 backdrop-blur border border-gray-700 rounded-xl p-3 text-white text-xs w-[min(320px,92vw)]">
       <div className="flex justify-between items-center mb-2">
         <span className="font-bold text-sm text-cyan-300">🌬 Analytical Wake Models</span>
         <button onClick={() => setShow(false)} className="text-gray-400 hover:text-white">

@@ -5,6 +5,11 @@ import shaderCode from './lbmD3Q19.wgsl?raw';
 // u_lat = windSpeedMs × PHYS_TO_LAT
 export const PHYS_TO_LAT = 0.01; // 10 m/s → 0.10 lat. vel.
 
+/** Turbine buffer capacity: buffers are preallocated for this many turbines
+ *  so turbines can be added/removed at runtime (3D direct manipulation)
+ *  without recreating GPU buffers/bind groups. */
+export const MAX_TURBINES = 64;
+
 export type SolverParams = {
   nx: number;
   ny: number;
@@ -192,7 +197,7 @@ export class LbmD3Q19Solver {
 
     this.turbineBuffer = this.device.createBuffer({
       label: 'turbines',
-      size: Math.max(1, this.turbines.length) * 8 * 4,
+      size: Math.max(MAX_TURBINES, this.turbines.length) * 8 * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 

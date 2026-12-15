@@ -178,7 +178,7 @@ export default function DirectionSweep({
   }
 
   return (
-    <div className="bg-gray-900/95 backdrop-blur border border-gray-700 rounded-xl p-3 text-white text-xs w-72">
+    <div className="bg-gray-900/95 backdrop-blur border border-gray-700 rounded-xl p-3 text-white text-xs w-[min(288px,92vw)]">
       <div className="flex justify-between items-center mb-2">
         <span className="font-bold text-sm text-purple-300">🧭 Multi-Direction Sweep</span>
         <button onClick={() => setOpen(false)} className="text-gray-400 hover:text-white">

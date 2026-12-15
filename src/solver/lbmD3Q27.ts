@@ -6,7 +6,7 @@ export {
   type Turbine,
   type StepTimestamps,
 } from './lbmD3Q19';
-import { inflowProfileScale, type StepTimestamps } from './lbmD3Q19';
+import { inflowProfileScale, MAX_TURBINES, type StepTimestamps } from './lbmD3Q19';
 
 export { CX as D3Q27_CX, CY as D3Q27_CY, CZ as D3Q27_CZ };
 // D3Q27 velocity tables — must match lbmD3Q27.wgsl exactly
@@ -133,7 +133,7 @@ export class LbmD3Q27Solver {
     });
     this.turbineBuffer = this.device.createBuffer({
       label: 'turbines-27',
-      size: Math.max(1, this.turbines.length) * 32,
+      size: Math.max(MAX_TURBINES, this.turbines.length) * 32,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
 
