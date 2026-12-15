@@ -17,9 +17,9 @@ const OMEGA = 1 / 0.6; // tau0 = 0.60, Cs = 0
 
 test('D3Q19 GPU kernel matches float64 CPU reference (interior)', async ({ page }) => {
   const shader = readFileSync(resolve('src/solver/lbmD3Q19.wgsl'), 'utf8');
-  const NX = 32,
-    NY = 24,
-    NZ = 16,
+  const NX = 40,
+    NY = 32,
+    NZ = 24,
     STEPS = 8,
     MARGIN = 10;
 
@@ -218,9 +218,11 @@ test('D3Q19 GPU kernel matches float64 CPU reference (interior)', async ({ page 
 
   let maxDiff = 0;
   let worst = '';
+  let compared = 0;
   for (let z = MARGIN; z < NZ - MARGIN; z++)
     for (let y = MARGIN; y < NY - MARGIN; y++)
       for (let x = MARGIN; x < NX - MARGIN; x++) {
+        compared++;
         const c = (z * NY + y) * NX + x;
         for (let k = 0; k < 4; k++) {
           const diff = Math.abs(gpu[c * 4 + k] - refMacro[c * 4 + k]);
@@ -231,5 +233,8 @@ test('D3Q19 GPU kernel matches float64 CPU reference (interior)', async ({ page 
         }
       }
   // f32 GPU vs f64 CPU after 8 steps: expect ~1e-6..1e-5; 2e-4 catches real bugs
+  console.log(`KERNEL maxDiff=${maxDiff.toExponential(3)} (${worst}) compared=${compared} cells`);
+  test.info().annotations.push({ type: 'kernel-maxdiff', description: String(maxDiff) });
+  expect(compared).toBeGreaterThan(100); // guard against a vacuous comparison loop
   expect(maxDiff, worst).toBeLessThan(2e-4);
 });

@@ -246,6 +246,37 @@ over it. The simulation starts automatically — drag to orbit right away.
 
 ---
 
+## Benchmarks & Results
+
+Measured on an AMD Radeon iGPU (RADV, shared memory) via Chrome/ANGLE-Vulkan;
+see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for methodology and stability data.
+
+**Solver throughput** (Small domain, 589,824 cells, solver-only):
+
+| Solver | MLUPS | Effective bandwidth |
+|---|---:|---:|
+| D3Q27 TRT | 177 | 41 GB/s |
+| D3Q19 BGK | 340 | 57 GB/s |
+
+**Kernel accuracy** (GPU f32 vs float64 CPU reference, D3Q19 interior, 8 steps):
+max abs error **1.2×10⁻⁶** over 960 cells.
+
+**Wake validation** (single turbine R=6 cells, Ct=0.78, centreline deficit
+vs Gaussian k=0.04; full tables in [`docs/VALIDATION.md`](docs/VALIDATION.md)):
+
+| Downstream | Sim | Gaussian |
+|-----------:|---:|---:|
+| 0.8D | 0.348 | 0.432 |
+| 1.7D | 0.254 | 0.286 |
+| 3.3D | 0.147 | 0.158 |
+| 5.0D | 0.097 | 0.101 |
+| 8.3D | 0.008 | 0.052 |
+
+Stability: TRT τ₀ ≤ 0.56 diverges within ~100 steps at high wind; shipped
+τ₀ = 0.60 is stable ≥600 steps at 18 m/s (see BENCHMARKS.md §3).
+
+---
+
 ## References
 
 1. Bastankhah, M. & Porté-Agel, F. (2014). *A new analytical model for wind-turbine wakes*. Renewable Energy, 70, 116–123.
