@@ -37,6 +37,34 @@ export function psiM(zeta: number): number {
   const x = Math.pow(1 - 16 * zeta, 0.25); // unstable
   return 2 * Math.log((1 + x) / 2) + Math.log((1 + x * x) / 2) - 2 * Math.atan(x) + Math.PI / 2;
 }
+/**
+ * Charnock roughness z0 (cells) for α = −roughness (negative sentinel):
+ * fixed-point solve of z0 = α·u*²/(g·Δx) with u* from the neutral log law
+ * at hub height. Δx = 10 m/cell (rotor-scale convention), g = 9.81 m/s².
+ */
+export function charnockZ0(alpha: number, windSpeedLat: number, hubCells: number): number {
+  const Uphys = Math.max(windSpeedLat, 1e-6) / PHYS_TO_LAT; // m/s at hub
+  let z0 = 0.5;
+  for (let i = 0; i < 80; i++) {
+    const ustar = (0.4 * Uphys) / Math.max(Math.log(Math.max(hubCells, 1.01) / z0), 0.05);
+    const next = (alpha * ustar * ustar) / (9.81 * 10);
+    const clamped = Math.min(Math.max(next, 1e-6), Math.max(hubCells * 0.5, 1e-6));
+    if (Math.abs(clamped - z0) < 1e-12) {
+      z0 = clamped;
+      break;
+    }
+    z0 = clamped;
+  }
+  return z0;
+}
+
+/** Effective roughness (cells): negative params.roughness = Charnock α. */
+export function effectiveRoughness(p: SolverParams): number {
+  const r = p.roughness ?? 0.5;
+  if (r >= 0) return r;
+  return charnockZ0(-r, Math.max(p.windSpeed, 1e-6), p.hubHeight ?? p.nz * 0.5);
+}
+
 /** Wind-speed scale at height z (cells) relative to the hub-height reference. */
 export function inflowProfileScale(
   zCells: number,
@@ -271,7 +299,7 @@ export class LbmD3Q19Solver {
 
     const ti = this.params.turbulenceIntensity;
     const hubCells = this.params.hubHeight ?? nz * 0.5;
-    const z0 = this.params.roughness ?? 0.5;
+    const z0 = effectiveRoughness(this.params);
     const L = this.params.stabilityL ?? 0;
 
     for (let iz = 0; iz < nz; iz++) {
@@ -348,7 +376,7 @@ export class LbmD3Q19Solver {
     data[11] = this.time;
     data[12] = p.yawOffset;
     data[13] = p.coriolisF ?? 0;
-    data[14] = p.roughness ?? 0.5;
+    data[14] = effectiveRoughness(p);
     data[15] = p.stabilityL ?? 0;
     data[16] = p.hubHeight ?? p.nz * 0.5;
     data[17] = p.geoForce ?? 0;

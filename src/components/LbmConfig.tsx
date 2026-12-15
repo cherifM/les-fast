@@ -216,11 +216,11 @@ export default function LbmConfig({
               <Slider
                 label="Roughness z₀ (cells)"
                 value={params.roughness ?? 0.5}
-                min={0.05}
+                min={-0.03}
                 max={5.0}
-                step={0.05}
+                step={0.005}
                 onChange={(v) => onParamChange('roughness', v)}
-                fmt={(v) => `${v.toFixed(2)}`}
+                fmt={(v) => (v < 0 ? `Charnock α=${(-v).toFixed(3)}` : `${v.toFixed(2)}`)}
               />
               <Slider
                 label="Stability L (cells)"

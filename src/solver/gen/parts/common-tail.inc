@@ -66,28 +66,34 @@ fn turbFluc(iy: f32, iz: f32, t: f32) -> vec3<f32> {
   // A depends only on (y,z,t), so u = (dAz/dy - dAy/dz, dAx/dz, -dAx/dy)
   // and div(u) = d2Ax/dydz - d2Ax/dzdy = 0 identically.
   // Octave wavevectors (ky,kz): (0.098,0.049), (0.196,0.130), (0.524,0.262);
-  // amplitudes (0.50, 0.25, 0.12). RMS(u) ~= 0.0755 before scaling.
+  // amplitudes (0.50, 0.25, 0.12, 0.06, 0.03). RMS(u) ~= 0.0815 before scaling.
   let c1x = cos(0.098*iy + 0.049*iz + 0.004*ft + 1.11);
   let c2x = cos(0.196*iy + 0.130*iz + 0.013*ft + 2.37);
   let c3x = cos(0.524*iy + 0.262*iz + 0.034*ft + 3.72);
+  let c4x = cos(0.900*iy + 0.450*iz + 0.060*ft + 0.70);
+  let c5x = cos(1.600*iy + 0.800*iz + 0.110*ft + 2.90);
   let c1y = cos(0.098*iy + 0.049*iz + 0.005*ft + 4.21);
   let c2y = cos(0.196*iy + 0.130*iz + 0.011*ft + 1.53);
   let c3y = cos(0.524*iy + 0.262*iz + 0.031*ft + 5.15);
+  let c4y = cos(0.900*iy + 0.450*iz + 0.055*ft + 3.30);
+  let c5y = cos(1.600*iy + 0.800*iz + 0.105*ft + 5.90);
   let c1z = cos(0.098*iy + 0.049*iz + 0.006*ft + 2.87);
   let c2z = cos(0.196*iy + 0.130*iz + 0.016*ft + 3.14);
   let c3z = cos(0.524*iy + 0.262*iz + 0.025*ft + 4.71);
+  let c4z = cos(0.900*iy + 0.450*iz + 0.065*ft + 1.90);
+  let c5z = cos(1.600*iy + 0.800*iz + 0.115*ft + 4.40);
 
   // dAx/dy, dAx/dz (only Ax derivatives needed for v,w)
-  let daxdy = -(0.098*0.50*c1x + 0.196*0.25*c2x + 0.524*0.12*c3x);
-  let daxdz = -(0.049*0.50*c1x + 0.130*0.25*c2x + 0.262*0.12*c3x);
+  let daxdy = -(0.098*0.50*c1x + 0.196*0.25*c2x + 0.524*0.12*c3x + 0.900*0.06*c4x + 1.600*0.03*c5x);
+  let daxdz = -(0.049*0.50*c1x + 0.130*0.25*c2x + 0.262*0.12*c3x + 0.450*0.06*c4x + 0.800*0.03*c5x);
   // u = dAz/dy - dAy/dz
-  let u = -(0.098*0.50*c1z + 0.196*0.25*c2z + 0.524*0.12*c3z)
-          + (0.049*0.50*c1y + 0.130*0.25*c2y + 0.262*0.12*c3y);
+  let u = -(0.098*0.50*c1z + 0.196*0.25*c2z + 0.524*0.12*c3z + 0.900*0.06*c4z + 1.600*0.03*c5z)
+          + (0.049*0.50*c1y + 0.130*0.25*c2y + 0.262*0.12*c3y + 0.450*0.06*c4y + 0.800*0.03*c5y);
   let v = daxdz;
   let w = -daxdy;
 
   let stabMod = stabilityFactor(iz);
-  return (ti * U0 * damp * stabMod / 0.0755) * vec3<f32>(u, v, w);
+  return (ti * U0 * damp * stabMod / 0.0815) * vec3<f32>(u, v, w);   // 0.0815 = RMS(u) Monte-Carlo'd
 }
 
 // ── Actuator Line Method (ALM) — rotating 3-blade rotor ───────
@@ -322,6 +328,24 @@ fn extraForces(gid: vec3<u32>, u: vec3<f32>) -> vec3<f32> {
       let ustar = 0.4 * sp / denom;
       let tauW = ustar * ustar;
       F += vec3<f32>(-uh.x / sp, -uh.y / sp, 0.0) * (tauW * 0.5);
+    }
+  }
+
+  // Tower drag: cylinder drag on cells within ~1.5 cells of a tower axis
+  // below hub height (0.5·Cd·D·|u|·u per unit volume, Cd≈1, D≈2 cells).
+  {
+    let nt = u32(params.turbineCount);
+    for (var i = 0u; i < nt; i = i + 1u) {
+      let tb = turbines[i];
+      if (f32(gid.z) >= tb.hubHeight) { continue; }
+      let dx = f32(gid.x) - tb.x;
+      let dy = f32(gid.y) - tb.y;
+      if (dx * dx + dy * dy > 2.25) { continue; }
+      let uh = vec2<f32>(u.x, u.y);
+      let sp = length(uh);
+      if (sp > 1e-8) {
+        F += vec3<f32>(-uh.x / sp, -uh.y / sp, 0.0) * (sp * sp);
+      }
     }
   }
 

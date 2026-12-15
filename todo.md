@@ -305,6 +305,40 @@ Implemented from `ideas.md` in its suggested order (smart subset):
 
 ---
 
+# Review 9 — ideas.md remaining items (2026-12-15)
+
+Implemented:
+- **ABL profile validation**: downstream U(z) tracks log law within
+  ~5–10% for z≥3 cells (z=1 coarse-cell wall effect as expected).
+- **Charnock roughness**: negative roughness sentinel = α (slider shows
+  "Charnock α=…"); TS fixed-point solve for z0(α, U_hub), used by both
+  init and WGSL inflow/wall stress via effectiveRoughness(). Unit-tested.
+  Note: at 10 m/cell the physical Charnock z0 (~1e-4 cells) saturates at
+  the shaders' 0.1-cell floor — Charnock here means "smoothest offshore
+  setting", with the floor providing the coarse-grid minimum.
+- **Tower drag**: cylinder drag on cells within 1.5 cells of tower axes.
+- **Curl inflow extended to 5 octaves** (RMS-normalised by Monte Carlo of
+  the exact formula; divisor 0.0815).
+
+Investigated and deliberately not adopted:
+- **Regularised BGK for D3Q27** (τ₀=0.52 and 0.56): both diverged at
+  18 m/s (~150/~225 steps) — 2nd-order Hermite regularisation is
+  insufficient here (full RR needs 3rd-order recursive terms). Reverted
+  to TRT τ₀=0.60 (git-reverted experiment; stability stats identical).
+- **AA in-place streaming**: high BC-integration risk, traffic-neutral;
+  memory-only win. Deferred.
+- **Convective outlet**: sponge already gives apparent R≈0.55 (incl.
+  spreading); convective needs prev-plane state plumbing — deferred.
+- **Mann-box inflow**: spectral tensor from memory is unverifiable
+  against a reference here; curl-5-octave retained.
+- **Blade-element ALM**: Ct′ retained; BEM needs validated polar data
+  and a separate design pass.
+- **Perf**: Π-moments, single-exp actuator, redundant-normalize removal,
+  TRT pair algebra, hoisted windVector → D3Q27 205/244 MLUPS (RADV/RTX),
+  D3Q19 321/405. Both GPUs similar ⇒ compute-bound (see PERFORMANCE.md).
+
+---
+
 # Review 4 — Real-GPU verification findings (2026-12-15)
 
 Ran the app on a real GPU (RTX 3060/AMD via ANGLE-Vulkan + Playwright) and found

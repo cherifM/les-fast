@@ -6,7 +6,12 @@ export {
   type Turbine,
   type StepTimestamps,
 } from './lbmD3Q19';
-import { inflowProfileScale, MAX_TURBINES, type StepTimestamps } from './lbmD3Q19';
+import {
+  inflowProfileScale,
+  effectiveRoughness,
+  MAX_TURBINES,
+  type StepTimestamps,
+} from './lbmD3Q19';
 
 export { CX as D3Q27_CX, CY as D3Q27_CY, CZ as D3Q27_CZ };
 // D3Q27 velocity tables — must match lbmD3Q27.wgsl exactly
@@ -191,7 +196,7 @@ export class LbmD3Q27Solver {
     const data = new Float32Array(nx * ny * nz * Q);
 
     const hubCells = this.params.hubHeight ?? nz * 0.5;
-    const z0 = this.params.roughness ?? 0.5;
+    const z0 = effectiveRoughness(this.params);
     const L = this.params.stabilityL ?? 0;
     for (let iz = 0; iz < nz; iz++) {
       // Same log-law + stability profile the WGSL inflow imposes (no spin-up shock)
@@ -259,7 +264,7 @@ export class LbmD3Q27Solver {
     d[11] = this.time;
     d[12] = p.yawOffset;
     d[13] = p.coriolisF ?? 0;
-    d[14] = p.roughness ?? 0.5;
+    d[14] = effectiveRoughness(p);
     d[15] = p.stabilityL ?? 0;
     d[16] = p.hubHeight ?? p.nz * 0.5;
     d[17] = p.geoForce ?? 0;
