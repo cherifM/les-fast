@@ -82,6 +82,55 @@ export function inflowProfileScale(
   return num / den;
 }
 
+/**
+ * Bastankhah–Porté-Agel Gaussian wake deficit (centreline-weighted), used to
+ * initialise the velocity field with developed wakes instead of uniform ABL
+ * flow — removes most of the wake spin-up transient. Mirrors
+ * `gaussianDeficit` in WakeComparisonPanel (same formula, solver-local copy
+ * so initialisation does not depend on a React component module).
+ */
+export function gaussianWakeDeficit(
+  x: number,
+  y: number,
+  z: number,
+  r0: number,
+  ct: number,
+  k = 0.04,
+): number {
+  if (x <= 0) return 0;
+  const s = Math.sqrt(Math.max(1 - ct, 0.01));
+  const eps = 0.25 * Math.sqrt((1 + s) / (2 * s));
+  const sigma = k * x + eps * r0;
+  const C = 1 - Math.sqrt(Math.max(1 - ct / (8 * (sigma / r0) ** 2), 0));
+  return C * Math.exp(-(y * y + z * z) / (2 * sigma * sigma));
+}
+
+/** Farm wake deficit at a point: sqrt of summed squared single-turbine
+ *  deficits (capped at 0.95), flow along windDirDeg (FROM convention). */
+export function farmWakeDeficit(
+  px: number,
+  py: number,
+  pz: number,
+  turbines: readonly Turbine[],
+  windDirDeg: number,
+  k = 0.04,
+): number {
+  const a = (windDirDeg * Math.PI) / 180;
+  const fx = -Math.sin(a),
+    fy = -Math.cos(a);
+  let sumSq = 0;
+  for (const t of turbines) {
+    const dx = px - t.x,
+      dy = py - t.y;
+    const axial = dx * fx + dy * fy;
+    if (axial <= 0) continue;
+    const lat = -dx * fy + dy * fx;
+    const d = gaussianWakeDeficit(axial, lat, pz - t.hubHeight, t.radius, t.ct, k);
+    sumSq += d * d;
+  }
+  return Math.min(Math.sqrt(sumSq), 0.95);
+}
+
 /** Optional GPU timestamp placement for one solver step (perf HUD). */
 export interface StepTimestamps {
   querySet: GPUQuerySet;
@@ -339,9 +388,20 @@ export class LbmD3Q19Solver {
             damp *
             (Math.sin(k1 * iy + 0.7) * 0.5 + Math.sin(k2 * iy + k2 * iz + 2.9) * 0.25);
 
-          const ux = uxBase + dux;
-          const uy = uyBase + duy;
+          let ux = uxBase + dux;
+          let uy = uyBase + duy;
           const uz = duz;
+          // Smart init: pre-developed Gaussian wakes (branch exp/smart-init-wake;
+          // harness-measured settle 600→100 steps at TI=0, steady power unchanged).
+          // Reduce only the streamwise component, scaled by the farm deficit.
+          if (this.turbines.length > 0) {
+            const def = farmWakeDeficit(ix, iy, iz, this.turbines, windDirectionDeg);
+            if (def > 0) {
+              const axial = ux * -Math.sin(rad) + uy * -Math.cos(rad);
+              ux -= def * axial * -Math.sin(rad);
+              uy -= def * axial * -Math.cos(rad);
+            }
+          }
           const uu = ux * ux + uy * uy + uz * uz;
 
           const cell = iz * ny * nx + iy * nx + ix;

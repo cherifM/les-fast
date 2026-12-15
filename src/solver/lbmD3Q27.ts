@@ -9,6 +9,7 @@ export {
 import {
   inflowProfileScale,
   effectiveRoughness,
+  farmWakeDeficit,
   MAX_TURBINES,
   type StepTimestamps,
 } from './lbmD3Q19';
@@ -231,9 +232,18 @@ export class LbmD3Q27Solver {
             damp *
             (Math.sin(k1 * iy + 0.7) * 0.5 + Math.sin(k2 * iy + k2 * iz + 2.9) * 0.25);
 
-          const ux = uxBase + dux,
-            uy = uyBase + duy,
-            uz = duz;
+          let ux = uxBase + dux,
+            uy = uyBase + duy;
+          const uz = duz;
+          // Smart init: pre-developed Gaussian wakes (see lbmD3Q19.ts).
+          if (this.turbines.length > 0) {
+            const def = farmWakeDeficit(ix, iy, iz, this.turbines, windDirectionDeg);
+            if (def > 0) {
+              const axial = ux * -Math.sin(rad) + uy * -Math.cos(rad);
+              ux -= def * axial * -Math.sin(rad);
+              uy -= def * axial * -Math.cos(rad);
+            }
+          }
           const uu = ux * ux + uy * uy + uz * uz;
           const cell = (iz * ny * nx + iy * nx + ix) * Q;
           for (let q = 0; q < Q; q++) {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { jensenDeficit, gaussianDeficit, farmDeficit } from '../src/components/WakeComparisonPanel';
+import { gaussianWakeDeficit, farmWakeDeficit } from '../src/solver/lbmD3Q19';
 import type { Turbine } from '../src/solver/lbmD3Q19';
 
 const SRC: Turbine = { x: 50, y: 50, z: 0, radius: 6, hubHeight: 24, ct: 0.78, yawDeg: 0 };
@@ -37,5 +38,19 @@ describe('Analytical wake models', () => {
     // Wind FROM 90° flows toward −x: now (30,50) is downstream, (80,50) upstream
     expect(farmDeficit(30, 50, 24, [SRC], 'gaussian', (90 * Math.PI) / 180)).toBeGreaterThan(0.05);
     expect(farmDeficit(80, 50, 24, [SRC], 'gaussian', (90 * Math.PI) / 180)).toBe(0);
+  });
+
+  it('solver smart-init deficit mirrors the panel Gaussian model', () => {
+    expect(gaussianWakeDeficit(-5, 0, 0, 6, 0.78)).toBe(0);
+    expect(gaussianWakeDeficit(30, 0, 0, 6, 0.78)).toBeCloseTo(
+      gaussianDeficit(30, 0, 0, 6, 0.78),
+      12,
+    );
+    expect(farmWakeDeficit(80, 50, 24, [SRC], 270)).toBeCloseTo(
+      farmDeficit(80, 50, 24, [SRC], 'gaussian', (270 * Math.PI) / 180),
+      12,
+    );
+    expect(farmWakeDeficit(30, 50, 24, [SRC], 270)).toBe(0); // upstream
+    expect(farmWakeDeficit(80, 50, 24, [], 270)).toBe(0);
   });
 });
