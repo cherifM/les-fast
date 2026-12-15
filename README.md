@@ -2,7 +2,14 @@
 
 A real-time, browser-based Large Eddy Simulation (LES) of an offshore wind farm using the Lattice-Boltzmann Method (LBM), powered entirely by [WebGPU](https://gpuweb.github.io/gpuweb/). No server backend required — runs in Chrome/Edge 113+.
 
-![Screenshot](./screenshot.png)
+![Wake iso-surfaces behind each turbine (deficit ≥ 12%)](docs/img/hero-iso.png)
+
+<p>
+  <img src="docs/img/wake.png" width="64%" alt="Wake deficit slices, particle streaklines and turbines">
+  <img src="docs/img/mobile.png" width="24%" alt="Mobile portrait layout — fullscreen canvas with floating UI">
+</p>
+
+<sub>Left/top: GPU snapshots of the live simulation (D3Q27 TRT solver). Right: phone portrait — the canvas fills the screen and all controls float over it. See `docs/VALIDATION.md` and `docs/PERFORMANCE.md` for measured wake deficits and MLUPS.</sub>
 
 ---
 
@@ -14,22 +21,25 @@ A real-time, browser-based Large Eddy Simulation (LES) of an offshore wind farm 
 |---------|---------|
 | **D3Q27 TRT solver** | 27-velocity LBM with Two-Relaxation-Time collision (magic parameter Λ = 3/16) — fully isotropic, eliminates checkerboard instability |
 | **D3Q19 BGK solver** | Alternative single-relaxation-time solver for comparison |
-| **Smagorinsky SGS** | Sub-grid scale turbulence closure; Cs ∈ [0.05, 0.28] |
-| **Actuator Line Method** | 3-blade × 8-segment rotating rotor; Prandtl tip-loss; tangential (wake-rotation) force; TSR = 6 |
+| **Smagorinsky SGS** | Sub-grid closure with strain from non-equilibrium moments (Hou et al., local/streamed); Cs ∈ [0.05, 0.28] |
+| **Actuator Line Method** | 3-blade × 8-segment rotating rotor; Prandtl tip-loss; tangential (wake-rotation) force; TSR = 6; Shapiro Ct′ = Ct/(1−a)² disc-velocity correction; integrated thrust normalised to ½·Ct·A·u² |
 | **Log-law ABL** | Atmospheric boundary layer inflow with roughness length z₀; replaces power-law |
-| **Atmospheric stability** | Monin-Obukhov length L: stable (L>0) suppresses turbulence; unstable (L<0) enhances it |
+| **Wall model** | Free-slip bottom with log-law surface stress (Moeng-style u* from local velocity, stability-corrected) applied over the bottom two layers |
+| **Atmospheric stability** | Monin-Obukhov length L: stable (L>0) suppresses turbulence; unstable (L<0) enhances it (1/φ_m multiplier on TI; ψ_m in the mean profile) |
 | **Coriolis force** | Configurable Coriolis parameter f = 2Ω sin(lat); produces Ekman spiral |
-| **Multi-scale inflow turbulence** | 3-octave sinusoidal (Kolmogorov-inspired) with Taylor frozen-turbulence advection and wall damping |
+| **Geostrophic forcing** | Optional pressure-gradient forcing along the mean wind, with PI hub-speed controller toggle |
+| **Inflow turbulence** | Divergence-free 3-octave fluctuations (curl of a vector potential) with Taylor frozen-turbulence advection and wall damping; regularized (Hermite-projected) inflow populations |
+| **Gusts** | Optional sinusoidal wind-speed modulation (amplitude + period) |
 
 ### Boundary Conditions
 
 | Boundary | Type |
 |----------|------|
-| Flow-axis upstream face | Turbulent inflow: log-law + fluctuations, non-equilibrium extrapolation (reduced acoustic reflection) |
-| Flow-axis downstream face | Zero-gradient (Neumann) outlet |
+| Flow-axis upstream face | Turbulent inflow: log-law + divergence-free fluctuations, regularized non-equilibrium extrapolation (reduced acoustic reflection) |
+| Flow-axis downstream face | Zero-gradient (Neumann) outlet + downstream sponge layer |
 | Lateral faces | Periodic |
-| Bottom (z=0) | Full bounce-back (no-slip) |
-| Top (z=NZ) | Free-slip specular reflection |
+| Bottom (z=0) | Free-slip specular reflection + log-law wall-stress body force (wall model) |
+| Top (z=NZ) | Free-slip specular reflection + Rayleigh damping layer toward the inflow profile |
 
 The horizontal boundary roles follow the wind direction: the dominant wind axis
 gets the inflow/outlet faces and the lateral axis is periodic, so arbitrary wind
@@ -39,6 +49,7 @@ take precedence at corners.
 ### Visualisation
 
 - **Wake deficit** — blue→red deficit colormap on 24 horizontal + 3 vertical XY/XZ slices
+- **Wake iso-surface** — marching-tetrahedra surface at a configurable deficit level (relative to the local log profile), periodically re-extracted on the GPU snapshot path; toggle + level slider in the Visualisation panel
 - **Vorticity (ωz)** — z-component of vorticity using 5-point finite differences
 - **Q-criterion** — 2D Q = Ω² − S² vortex identification
 - **Particle streaklines** — 64 Lagrangian tracers (RK2 advection) with 12-point ring-buffer trails; half seeded at rotor tip positions (helical tip vortices); rendered as tubes via ray-segment closest approach
@@ -50,15 +61,18 @@ take precedence at corners.
 | Tool | Description |
 |------|-------------|
 | **Convergence charts** | Power P(t), thrust T(t), disc velocity u/U₀ per turbine; CSV export |
-| **AEP Calculator** | Annual Energy Production from Rayleigh (k=2) or ERA5 speed histogram; capacity factor; CO₂ offset; toggle between distributions |
+| **AEP Calculator** | Annual Energy Production from Rayleigh (k=2), MLE Weibull fit (with histogram overlay chart), or ERA5 speed histogram; Monte Carlo P10/P50/P90 uncertainty (IAV/measurement/wake σ) with mini-histogram; capacity factor; CO₂ offset |
+| **Diagnostics HUD** | Live GPU diagnostics: max Mach, mass drift, mean KE, NaN/negative-population counts (auto-pauses on divergence) + GPU pass times and MLUPS when `timestamp-query` is available |
 | **Wake Comparison Panel** | Side-by-side: Gaussian (Bastankhah & Porté-Agel) vs Jensen (Top-Hat) analytical models vs LBM simulation; configurable wake decay k |
 | **ABL Wind Profile** | Live log-law + power-law + TI(z) vertical profile chart |
 | **Wind Rose** | 16-sector × 4-speed-bin polar frequency histogram from ERA5 data |
 | **ERA5 Metocean Import** | Drag-and-drop CSV; auto-detects u100/v100, u10/v10, or wspd/wdir columns; computes site stats (mean speed, direction, dominant sector); applies settings to simulation |
-| **Turbine Layout Editor** | Canvas drag-drop editor: add/move/delete turbines over the full domain; apply layout restarts the solver with new positions |
+| **Turbine Layout Editor** | Canvas drag-drop editor with presets (Grid 5×2, Staggered, Cluster ×3), per-turbine yaw, JSON export/import (domain-scaled with confirm); apply layout restarts the solver with new positions. Turbines can also be clicked/dragged directly in the 3D view |
 | **Multi-Direction LBM Sweep** | Runs solver for N directions (4–16), records steady-state farm power; polar power chart; direction-weighted AEP when ERA5 data is loaded |
-| **Report Exporter** | Full HTML report with canvas snapshot, physics parameters, turbine performance table, embedded CSV |
-| **Auto-yaw Optimization** | Gradient-ascent yaw control: perturbs global yaw offset, keeps change if farm power improves >1% |
+| **Wind-Speed Sweep** | Records steady-state farm power across wind speeds; line chart + table |
+| **Report Exporter** | Full HTML report with GPU-readback canvas snapshot, physics parameters, turbine performance table, embedded CSV |
+| **Auto-yaw Optimization** | Per-turbine gradient-ascent yaw control: trials ±2° yaw per turbine in rotation, keeps change if farm power improves >1% |
+| **Video Export** | WebM screen recording of the 3D view (captureStream + MediaRecorder) |
 
 ---
 
@@ -87,29 +101,44 @@ src/
 ├── app/
 │   └── OffshoreWindFarmLab.tsx     Main React component; RAF loop; sweep state machine; sim orchestration
 ├── solver/
-│   ├── lbmD3Q27.wgsl               D3Q27 TRT collision + ALM + Coriolis + log-law ABL
+│   ├── lbmD3Q27.wgsl               D3Q27 TRT collision + ALM + Coriolis + log-law ABL (generated)
 │   ├── lbmD3Q27.ts                 TypeScript wrapper; ring-ping-pong buffers
-│   ├── lbmD3Q19.wgsl               D3Q19 BGK + same physics as D3Q27
-│   ├── lbmD3Q19.ts                 D3Q19 wrapper; SolverParams type
-│   ├── metricsShader.wgsl          GPU metrics: disc-averaged U/P/T per turbine
-│   └── SolverMetrics.ts            Async GPU readback for convergence monitoring
+│   ├── lbmD3Q19.wgsl               D3Q19 BGK + same physics as D3Q27 (generated)
+│   ├── lbmD3Q19.ts                 D3Q19 wrapper; SolverParams type; shared ABL profile
+│   ├── gen/parts/                  WGSL parts (shared physics compiled into both shaders; npm run gen:shaders)
+│   ├── metricsShader.wgsl          GPU metrics: disc-plane axial U/P/T per turbine
+│   ├── SolverMetrics.ts            Async GPU readback for convergence monitoring
+│   ├── diagShader.wgsl             Diagnostics: Mach/mass/KE/NaN/negative-population stats
+│   └── Diagnostics.ts              Diagnostics monitor (strided sample + hub probe)
 ├── render/
 │   ├── scene3D.wgsl                Ray-marched scene: slices, turbines, particles, haze
-│   ├── renderer3D.ts               Render pipeline; camera + particle buffer management
-│   ├── particles.wgsl              Lagrangian particle advection (RK2, ring buffer)
+│   ├── renderer3D.ts               Render pipeline; camera + particle/iso buffers; GPU snapshot readback
+│   ├── particles.wgsl              Lagrangian particle advection (RK2 sub-stepped, ring buffer)
 │   ├── ParticleSystem.ts           Particle system: helical tip + uniform grid seeding
+│   ├── isoSurface.ts               Marching-tetrahedra wake iso-surface extraction
+│   ├── isoMesh.wgsl                Iso-surface overlay pipeline
 │   └── camera.ts                   Orbit camera; uniform buffer packing (all f32)
-└── components/
+├── components/
     ├── LbmConfig.tsx               Collapsible config: solver, domain, physics, ABL sliders
     ├── MetricsChart.tsx            3-panel canvas charts (P/T/u) + CSV export
-    ├── AepPanel.tsx                AEP calculator (Rayleigh or ERA5 histogram)
+    ├── AepPanel.tsx                AEP calculator (Rayleigh/Weibull/ERA5 + Monte Carlo)
     ├── WakeComparisonPanel.tsx     Jensen vs Gaussian vs LBM comparison
     ├── AblProfile.tsx              Vertical ABL wind profile visualiser
     ├── ReportExporter.tsx          HTML report generator with canvas snapshot
     ├── WindRose.tsx                16-sector × 4-bin polar frequency chart
     ├── Era5Importer.tsx            ERA5 CSV parser + wind rose + metocean stats
-    ├── TurbineLayoutEditor.tsx     Canvas drag-drop turbine layout editor
-    └── DirectionSweep.tsx          Multi-direction LBM sweep + polar power chart
+    ├── TurbineLayoutEditor.tsx     Canvas layout editor (presets, JSON, per-turbine yaw)
+    ├── DirectionSweep.tsx          Multi-direction LBM sweep + polar power chart
+    ├── SpeedSweepPanel.tsx         Wind-speed sweep + line chart
+    ├── HelpOverlay.tsx             Help/shortcuts/physics-glossary overlay
+    └── ui.tsx                      Shared Slider/Section primitives
+├── hooks/
+│   ├── useKeyboardShortcuts.ts     Space/R/H/Esc shortcuts
+│   └── useVideoRecorder.ts         WebM screen recording
+├── data/layoutPresets.ts           Layout presets + JSON serialize/parse/scale
+└── utils/
+    ├── weibull.ts                  MLE Weibull fit + PDF
+    └── monteCarloAep.ts            Seeded Monte Carlo AEP uncertainty (P10/P50/P90)
 ```
 
 ---
@@ -158,7 +187,8 @@ magnitudes are normalised so the integrated thrust equals ½·Ct·A·u_disc²
 (2π)^1.5·σ_axial·σ_ε²), and scale ∝ R² across domain presets:
 
 ```
-F_seg   = ½ · Ct_eff · A · u_disc² · tipLoss(r/R) · (2·r·Δr/R²)/3
+F_seg   = ½ · Ct' · A · u_disc² · tipLoss(r/R) · (2·r·Δr/R²)/3
+          with Ct' = Ct/(1−a)² (Shapiro et al. disc-velocity correction)
 F_axial = -wakeStrength · F_seg · kernel / ((2π)^1.5 · σ_axial · σ_ε²)
 F_tang  = F_axial · 0.08 · (r/R)          (wake rotation)
 ```
@@ -196,14 +226,23 @@ Physical scale assumes dx ≈ 10 m (rotor diameter ≈ 120 m for Small preset).
 
 ---
 
-## Keyboard / Mouse Controls
+## Controls
+
+The 3D canvas fills the whole viewport on every screen size; all panels float
+over it. The simulation starts automatically — drag to orbit right away.
 
 | Action | Control |
 |--------|---------|
-| Orbit camera | Left-drag |
-| Pan camera | Right-drag |
-| Zoom | Scroll wheel |
-| Reset camera | Button in sidebar |
+| Orbit camera | Left-drag (mouse or touch) |
+| Pan camera | Right-drag / two-finger drag |
+| Zoom | Scroll wheel / pinch |
+| Select turbine | Click/tap a turbine in 3D (inspector: yaw, focus, delete) |
+| Move turbine | Drag the selected turbine |
+| Add turbine | ＋ Add turbine (toolbar), then click the ground |
+| Focus camera on turbine | Double-click it / Focus button in inspector |
+| Run/Pause | Space bar or toolbar button |
+| Reset camera | R key or ⌂ View button |
+| Help | H / ? key or ? button |
 
 ---
 
