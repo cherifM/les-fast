@@ -53,11 +53,16 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   let tau   = clamp(tauFromPi2(pi2, rho), 0.60, 1.96);
   let omega = 1.0 / tau;
 
-  // ── BGK collision with Guo forcing ───────────────────────────
+  // ── BGK collision with Guo forcing + extra bulk-mode relaxation ──
+  let trPi = pxx + pyy + pzz;
+  // bulkOmega = target total bulk relaxation rate ω_b (0 = baseline ω).
+  let bulkCoeff = select(0.0, omega - clamp(params.bulkOmega, 0.55, 1.9), params.bulkOmega > 0.01);
   for (var q = 0u; q < Q; q++) {
     let feq = equilibrium(q, rho, uHalf);
+    let ciSq = f32(cxi(q)*cxi(q) + cyi(q)*cyi(q) + czi(q)*czi(q));
     fOut[fIdx(cell, q)] = f[q] - omega * (f[q] - feq)
-                        + (1.0 - omega * 0.5) * guoSource(q, u, Fvec);
+                        + (1.0 - omega * 0.5) * guoSource(q, u, Fvec)
+                        + bulkCoeff * 1.5 * weight(q) * (ciSq - 1.0) * trPi;
   }
 
   fluidMacro[cell] = vec4<f32>(rho, uHalf.x, uHalf.y, uHalf.z);

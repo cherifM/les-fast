@@ -64,6 +64,10 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
   //   feS = w·rho·(1 + 4.5cu² − 1.5u²),  feA = w·rho·3cu
   //   gS  = w·(−3u·F + 9(c·u)(c·F)),     gA  = w·3(c·F)
   let uuHalf = dot(uHalf, uHalf);
+  let trPi = pxx + pyy + pzz;
+  // bulkOmega = target TOTAL bulk-mode relaxation rate ω_b (0 = baseline ω+).
+  // Correction replaces the ω+ part on the trace mode only: +(ω+−ω_b)·f_bulk.
+  let bulkCoeff = select(0.0, omegaP - clamp(params.bulkOmega, 0.55, 1.9), params.bulkOmega > 0.01);
   for (var q = 0u; q < Q; q++) {
     let qi    = oppositeDir(q);
     let ci    = vec3<f32>(f32(cxi(q)), f32(cyi(q)), f32(czi(q)));
@@ -75,11 +79,15 @@ fn lbm_collide_stream(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fA    = (f[q] - f[qi]) * 0.5;
     let gS    = wq * (-3.0 * dot(u, Fvec) + 9.0 * dot(ci, u) * dot(ci, Fvec));
     let gA    = wq * 3.0 * dot(ci, Fvec);
+    // Extra bulk-mode relaxation (MRT-style): Hermite trace projection of the
+    // non-equilibrium stress, mass/momentum-conserving, targets only the
+    // acoustic (trace) mode — shear modes governed by omegaP are untouched.
     fOut[fIdx(cell, q)] = f[q]
       - omegaP * (fS - feS)
       - omegaM * (fA - feA)
       + (1.0 - omegaP * 0.5) * gS
-      + (1.0 - omegaM * 0.5) * gA;
+      + (1.0 - omegaM * 0.5) * gA
+      + bulkCoeff * 1.5 * wq * (dot(ci, ci) - 1.0) * trPi;
   }
 
   fluidMacro[cell] = vec4<f32>(rho, uHalf.x, uHalf.y, uHalf.z);

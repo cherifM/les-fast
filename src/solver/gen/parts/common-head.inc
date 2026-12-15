@@ -8,6 +8,9 @@ struct Params {
   stabilityL: f32,   // Monin-Obukhov length (lattice cells): >0 stable, <0 unstable, 0 neutral
   hubHeight:  f32,   // hub/reference height in cells for the log-law profile
   geoForce:   f32,   // geostrophic pressure-gradient accel. along mean wind (lattice)
+  bulkOmega:  f32,   // target bulk-mode relaxation ω_b (0 = baseline ω+; lower = higher bulk viscosity)
+  spongeDown: f32,   // downstream sponge gain (default 0.03)
+  spongeTop:  f32,   // top damping-layer gain (default 0.02)
 };
 struct Turbine {
   x: f32, y: f32, z: f32, radius: f32,

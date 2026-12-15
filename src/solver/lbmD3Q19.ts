@@ -28,6 +28,9 @@ export type SolverParams = {
   stabilityL?: number; // Monin-Obukhov length in cells; >0 stable (default 0=neutral)
   hubHeight?: number; // reference (hub) height in cells for the log-law profile (default nz*0.5)
   geoForce?: number; // geostrophic pressure-gradient accel. along mean wind (default 0)
+  bulkOmega?: number; // target bulk-mode relaxation rate ω_b; <ω⁺ raises bulk viscosity (default 0.7)
+  spongeDown?: number; // downstream sponge gain (default 0.03)
+  spongeTop?: number; // top damping-layer gain (default 0.02)
 };
 
 // ── Shared ABL inflow profile (log-law + Monin-Obukhov ψm) ────
@@ -421,7 +424,7 @@ export class LbmD3Q19Solver {
 
   uploadParams(offset = 0) {
     const p = this.params;
-    const data = new Float32Array(18);
+    const data = new Float32Array(21);
     data[0] = p.nx;
     data[1] = p.ny;
     data[2] = p.nz;
@@ -440,6 +443,9 @@ export class LbmD3Q19Solver {
     data[15] = p.stabilityL ?? 0;
     data[16] = p.hubHeight ?? p.nz * 0.5;
     data[17] = p.geoForce ?? 0;
+    data[18] = p.bulkOmega ?? 0.7;
+    data[19] = p.spongeDown ?? 0.03;
+    data[20] = p.spongeTop ?? 0.02;
     // Slot 0 is the canonical copy read by external consumers (metrics);
     // per-step writes target rotating slots via the `offset` argument.
     this.device.queue.writeBuffer(this.paramsBuffer, offset, data);
