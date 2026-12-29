@@ -23,7 +23,7 @@ jobs:
       - name: Package dist
         run: tar -czf les-webgpu-dist.tar.gz -C dist .
       - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: les-webgpu-dist.tar.gz
           generate_release_notes: true
